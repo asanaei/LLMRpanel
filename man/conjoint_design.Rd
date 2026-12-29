@@ -13,33 +13,30 @@ attributes. Attribute names must be unique and nonempty and must not be
 columns. Each attribute needs at least one level, and its levels must be
 unique, nonempty, and not missing.}
 
-\item{n_tasks}{Tasks per respondent: one whole number of at least 1.}
+\item{n_tasks}{Number of tasks per persona. Supply a positive integer.}
 
-\item{profiles_per_task}{Profiles shown per task (default 2): one whole
-number of at least 1. \code{\link[=conjoint_instrument]{conjoint_instrument()}} needs at least two.}
+\item{profiles_per_task}{Number of profiles per task. The default is
+two. The design accepts one or more, and \code{\link[=conjoint_instrument]{conjoint_instrument()}}
+needs at least two.}
 }
 \value{
 A \code{conjoint_design} list with fields \code{profiles}, a tibble containing
 \code{task}, \code{profile}, and one column per attribute, and \code{attributes}, the
-named list of attribute levels. Render it into forced-choice items with
-\code{\link[=conjoint_instrument]{conjoint_instrument()}} and estimate with \code{\link[=conjoint_amce]{conjoint_amce()}} after
-administration.
+named list of attribute levels. Use \code{\link[=conjoint_instrument]{conjoint_instrument()}} to create
+forced-choice items from the design, then estimate with \code{\link[=conjoint_amce]{conjoint_amce()}}
+after administration.
 }
 \description{
-Random profile pairs (or k-tuples) over the supplied attributes, the
-design for a forced-choice conjoint. Profiles are sampled uniformly and
-independently per attribute; set a seed beforehand for a reproducible
-design (the function never sets one). At administration, fresh profiles are
-drawn independently for every respondent from the same attribute levels.
+The function draws a set of profiles for each forced-choice task. Each
+attempt draws one level per attribute independently with equal probability
+for each level. The function retries a duplicate up to 25 times within
+a task and warns if duplicates remain, including when the number of
+profiles exceeds the number of possible combinations.
 }
 \details{
-Within a task, a profile that repeats one already drawn is redrawn, up to
-25 times. When the attribute space holds fewer distinct profiles than
-\code{profiles_per_task}, every task repeats a profile. Otherwise a repeat
-remains only when all 25 redraws repeat a profile, which can happen when the
-space is barely larger than the task. Either case draws a warning that says
-which occurred. The profiles drawn for each respondent at administration
-follow the same rule without a warning.
+Administration draws profiles again for each persona, with the same retry
+rule and no duplicate warning. Set a seed before each step to reproduce
+its draws.
 }
 \examples{
 set.seed(110)

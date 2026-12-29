@@ -1,22 +1,40 @@
-# gui.R -------------------------------------------------------------------------
-# The optional Studio uses shiny, bslib, DT, and LLMR.shiny from Suggests.
-# Dependencies are checked when run_panel_studio() is called.
-
 #' Launch the LLMRpanel Shiny GUI
 #'
 #' Starts a Shiny application that builds a persona panel, administers a choice
 #' item or conjoint instrument, and presents the package's diagnostics and
 #' design analyses. Choice-item response shares can be compared with an
-#' optional benchmark. The application can download the responses and report
-#' in a zip file, with the benchmark table when one is available.
+#' optional benchmark.
 #'
-#' The GUI is optional. It needs the suggested packages `shiny`, `bslib`, `DT`,
-#' and `LLMR.shiny`; install them first. Keys are read from environment variables
-#' only, never pasted into the app; a deterministic demo mode runs offline.
+#' The zip file includes the result object, settings, seeds, LLMR log,
+#' responses, report and any benchmark table. Unzip the file and run
+#' `source("rebuild.R")` in that directory. The script builds the tables
+#' from the saved answers without contacting a provider. Keep the files
+#' private. They contain persona text and replies.
+#'
+#' If you turned on a log with [LLMR::llm_log_enable()], the app records
+#' its calls there. With `reuse = TRUE` it reads the replies that the log
+#' holds and sends the other requests. With `reuse = "only"` it sends
+#' nothing.
+#' The downloaded log contains only exchanges made during the run. It is
+#' empty for a demo or a run that only reads saved replies.
+#'
+#' The app shows progress between requests in live mode. Selecting Stop keeps
+#' completed rows. Each repetition uses the same panel, option orders and
+#' conjoint profiles, when present. The app uses [panel_bias_audit()] to
+#' test in each run whether the chosen response is associated with the option
+#' shown first. The consistency table and plot need at least
+#' two complete runs. A blank token limit lets LLMR and the provider
+#' use their defaults.
+#'
+#' The result records the panel and assignment seeds in `meta`. A blank
+#' seed uses the session's random stream. For repeated runs with a blank
+#' seed, the app draws and records an assignment seed.
+#'
+#' The GUI needs the suggested packages `shiny`, `bslib`, `DT` and
+#' `LLMR.shiny`. Set API keys in the environment. The demo runs offline.
 #'
 #' @param ... Passed to [shiny::runApp()] (e.g. `port`, `launch.browser`).
-#' @return Invisibly, the value of [shiny::runApp()]; called for the side effect
-#'   of starting the app.
+#' @return The value returned by [shiny::runApp()].
 #' @examples
 #' if (interactive() &&
 #'     requireNamespace("shiny", quietly = TRUE) &&
@@ -25,13 +43,6 @@
 #' }
 #' @export
 run_panel_studio <- function(...) {
-  .panel_gui_require()
-  app <- shiny::shinyApp(ui = .panel_gui_ui(), server = .panel_gui_server)
-  shiny::runApp(app, ...)
-}
-
-# Guard: every Suggests dependency the GUI needs, named in one place.
-.panel_gui_require <- function() {
   need <- c("shiny", "bslib", "DT", "LLMR.shiny")
   missing <- need[!vapply(need, requireNamespace, logical(1), quietly = TRUE)]
   if (length(missing)) {
@@ -40,60 +51,32 @@ run_panel_studio <- function(...) {
          ". Install them with install.packages() / remotes::install_github(), then retry.",
          call. = FALSE)
   }
-  invisible(TRUE)
+  app <- shiny::shinyApp(ui = .panel_gui_ui(), server = .panel_gui_server)
+  shiny::runApp(app, ...)
 }
 
 # Live runs above this request count require explicit confirmation in the GUI.
 .panel_gui_large_run_threshold <- 100L
-.panel_gui_default_max_tokens <- 512L
 
-.panel_gui_max_tokens_is_blank <- function(value) {
-  if (length(value) != 1L || is.na(value)) return(TRUE)
-  is.character(value) && !nzchar(trimws(value))
-}
-
-.panel_gui_effective_max_tokens <- function(value) {
-  if (.panel_gui_max_tokens_is_blank(value)) {
-    return(.panel_gui_default_max_tokens)
-  }
-  value
-}
-
-.panel_gui_uses_panel_size <- function(source, anes_mode) {
-  !identical(source %||% "margins", "anes") ||
-    !identical(anes_mode %||% "draw", "selected")
-}
-
-# The seed field is optional: a blank field returns NA and nothing is seeded, so
-# the session's random stream stays as the user left it.
 .panel_gui_seed <- function(value) {
-  seed <- suppressWarnings(as.integer(value))
-  if (length(seed) != 1L) NA_integer_ else seed
+  if (is.null(value) || is.na(value) || !nzchar(trimws(value))) return(NA_integer_)
+  seed <- suppressWarnings(as.numeric(value))
+  if (!is.finite(seed) || seed != trunc(seed) || abs(seed) > .Machine$integer.max) {
+    abort(sprintf("`seed` is %s. Enter an integer or leave the field blank.", .show_value(value)))
+  }
+  as.integer(seed)
 }
 
-.panel_gui_sidebar <- function() {
-  LLMR.shiny::shell_sidebar(
-    max_tokens_help = sprintf(
-      "Leave blank to use the LLMRpanel default of %d.",
-      .panel_gui_default_max_tokens
-    ),
-    max_tokens_placeholder = sprintf(
-      "LLMRpanel default: %d", .panel_gui_default_max_tokens
-    )
-  )
-}
-
-.panel_gui_primary_action <- function(input_id, label, enabled, reason = NULL) {
-  disabled <- !isTRUE(enabled)
+.panel_gui_primary_action <- function(input_id, label, reason = NULL) {
+  disabled <- !is.null(reason)
   reason_id <- paste0(input_id, "_reason")
-  has_reason <- disabled && length(reason) == 1L && nzchar(reason)
   button <- shiny::actionButton(
     input_id, label,
     class = "btn-primary",
     disabled = disabled,
-    `aria-describedby` = if (has_reason) reason_id else NULL
+    `aria-describedby` = if (disabled) reason_id else NULL
   )
-  if (!has_reason) return(button)
+  if (!disabled) return(button)
   shiny::tagList(
     button,
     shiny::tags$p(
@@ -104,119 +87,63 @@ run_panel_studio <- function(...) {
   )
 }
 
-# A demo responder for offline mode: parse the "Options: a | b | ..." line out of
-# the rendered question and pick deterministically, so the panel has variation
-# without a model.
-.panel_gui_demo_responder <- function() {
+# Use the supplied labels when a bar in a label makes the displayed
+# separator ambiguous. The text determines a repeatable selection.
+.panel_gui_demo_responder <- function(options = NULL) {
   function(text) {
     text <- text %||% ""
-    m <- regmatches(text, regexpr("Options:\\s*(.*)$", text))
-    if (!length(m)) return("neutral")
-    opts <- trimws(unlist(strsplit(sub("^Options:\\s*", "", m), "|", fixed = TRUE)))
-    opts <- opts[nzchar(opts)]
+    opts <- options
+    if (!any(grepl("|", opts, fixed = TRUE))) {
+      m <- regmatches(text, regexpr("Options:\\s*(.*)$", text))
+      if (!length(m)) return("neutral")
+      opts <- trimws(strsplit(sub("^Options:\\s*", "", m), "|", fixed = TRUE)[[1]])
+      opts <- opts[nzchar(opts)]
+    }
     if (!length(opts)) return("")
     opts[[(sum(utf8ToInt(text)) %% length(opts)) + 1L]]
   }
 }
 
-.panel_gui_combine_runs <- function(run_results) {
-  stopifnot(length(run_results) >= 1L,
-            all(vapply(run_results, inherits, logical(1), "panel_responses")))
-  if (length(run_results) == 1L) return(run_results[[1]])
-
-  data_parts <- lapply(seq_along(run_results), function(run) {
-    tibble::add_column(run_results[[run]]$data, run = run, .before = 1)
-  })
-  usage_parts <- Filter(Negate(is.null), lapply(seq_along(run_results), function(run) {
-    usage <- run_results[[run]]$usage
-    if (is.null(usage)) return(NULL)
-    tibble::add_column(usage, run = run, .before = 1)
-  }))
-
-  out <- run_results[[1]]
-  out$data <- tibble::as_tibble(do.call(rbind, data_parts))
-  out$usage <- if (length(usage_parts)) {
-    tibble::as_tibble(do.call(rbind, usage_parts))
-  } else {
-    NULL
-  }
-  out$benchmark <- NULL
-  out
+# Failed replies still count as submitted requests. Only a short grid
+# disqualifies a repetition from the comparison.
+.panel_gui_incomplete_runs <- function(responses) {
+  if (!"run" %in% names(responses$data)) return(integer())
+  counts <- table(responses$data$run)
+  expected <- nrow(responses$panel) * length(responses$instrument$items)
+  as.integer(names(counts)[counts != expected])
 }
 
-.panel_gui_run_shares <- function(responses) {
-  stopifnot(inherits(responses, "panel_responses"))
-  data <- as.data.frame(responses$data)
-  if (!"run" %in% names(data)) data$run <- 1L
-  data$run <- as.integer(data$run)
-  data$response <- as.character(data$response)
-  valid <- !(data$success %in% FALSE) & !is.na(data$response) &
-    data$type != "open"
-  data <- data[valid, , drop = FALSE]
-
-  items <- responses$instrument$items
-  rows <- lapply(items, function(item) {
+# Count all offered options, including options nobody chose. A run with
+# no usable replies has counts of zero and unknown shares.
+.panel_gui_run_shares <- function(responses, complete_only = FALSE) {
+  data <- responses$data
+  run <- data[["run"]] %||% rep(1L, nrow(data))
+  runs <- sort(unique(run))
+  if (complete_only) runs <- setdiff(runs, .panel_gui_incomplete_runs(responses))
+  valid <- !(data$success %in% FALSE) & !is.na(data$response)
+  rows <- lapply(responses$instrument$items, function(item) {
     if (is.null(item$options)) return(NULL)
-    runs <- sort(unique(as.integer(
-      if ("run" %in% names(responses$data)) responses$data$run else 1L
-    )))
-    observed <- data$response[data$item_id == item$id]
-    levels <- unique(c(as.character(item$options), observed))
-    grid <- expand.grid(
-      run = runs, item_id = item$id, response = levels,
-      KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE
+    keep <- valid & data$item_id == item$id
+    counts <- table(factor(run[keep], levels = runs),
+                    factor(data$response[keep], levels = item$options))
+    n <- as.integer(counts)
+    n_valid <- rep(as.integer(rowSums(counts)), times = ncol(counts))
+    tibble::tibble(
+      run = rep(runs, times = ncol(counts)), item_id = item$id,
+      response = rep(item$options, each = length(runs)),
+      n = n, n_valid = n_valid,
+      share = ifelse(n_valid > 0L, n / n_valid, NA_real_)
     )
-    item_data <- data[data$item_id == item$id, , drop = FALSE]
-    if (nrow(item_data)) {
-      counts <- stats::aggregate(
-        persona_id ~ run + item_id + response,
-        data = item_data, FUN = length
-      )
-      names(counts)[names(counts) == "persona_id"] <- "n"
-      totals <- stats::aggregate(
-        persona_id ~ run + item_id, data = item_data, FUN = length
-      )
-      names(totals)[names(totals) == "persona_id"] <- "n_valid"
-      grid <- merge(grid, counts,
-                    by = c("run", "item_id", "response"), all.x = TRUE)
-      grid <- merge(grid, totals, by = c("run", "item_id"), all.x = TRUE)
-    } else {
-      grid$n <- 0L
-      grid$n_valid <- 0L
-    }
-    grid$n[is.na(grid$n)] <- 0L
-    grid$n_valid[is.na(grid$n_valid)] <- 0L
-    grid$share <- ifelse(grid$n_valid > 0L, grid$n / grid$n_valid, NA_real_)
-    grid
   })
-  rows <- Filter(Negate(is.null), rows)
-  if (!length(rows)) {
-    return(tibble::tibble(
-      run = integer(), item_id = character(), response = character(),
-      n = integer(), n_valid = integer(), share = numeric()
-    ))
+  out <- do.call(rbind, rows)
+  if (is.null(out)) {
+    return(tibble::tibble(run = integer(), item_id = character(), response = character(),
+                          n = integer(), n_valid = integer(), share = numeric()))
   }
-  out <- tibble::as_tibble(do.call(rbind, rows))
   out[order(out$item_id, out$response, out$run), ]
 }
 
-.panel_gui_response_shares <- function(responses) {
-  shares <- .panel_gui_run_shares(responses)
-  if (!nrow(shares)) {
-    return(tibble::tibble(
-      item_id = character(), response = character(), n = integer(),
-      n_valid = integer(), share = numeric()
-    ))
-  }
-  out <- stats::aggregate(
-    cbind(n, n_valid) ~ item_id + response, data = shares, FUN = sum
-  )
-  out$share <- ifelse(out$n_valid > 0L, out$n / out$n_valid, NA_real_)
-  tibble::as_tibble(out[order(out$item_id, out$response), ])
-}
-
-.panel_gui_run_summary <- function(responses) {
-  shares <- .panel_gui_run_shares(responses)
+.panel_gui_run_summary <- function(shares) {
   if (!nrow(shares) || length(unique(shares$run)) < 2L) {
     return(tibble::tibble(
       item_id = character(), response = character(), mean_share = numeric(),
@@ -238,39 +165,58 @@ run_panel_studio <- function(...) {
   tibble::as_tibble(do.call(rbind, rows))
 }
 
-.panel_gui_timing_summary <- function(responses, wall_seconds = NULL) {
-  stopifnot(inherits(responses, "panel_responses"))
-  usage <- responses$usage
-  if (is.null(usage) || !"duration" %in% names(usage)) return(NULL)
-  duration <- suppressWarnings(as.numeric(usage$duration))
+.panel_gui_timing_summary <- function(responses) {
+  duration <- as.numeric(responses$usage[["duration"]])
   duration <- duration[is.finite(duration) & duration >= 0]
   if (!length(duration)) return(NULL)
-  tibble::tibble(
-    metric = c(
-      "Total wall time", "Recorded calls", "Total call time",
-      "Mean per call", "Median per call", "90th percentile per call"
-    ),
-    seconds = c(
-      if (length(wall_seconds) && is.finite(wall_seconds)) wall_seconds else NA_real_,
-      NA_real_, sum(duration), mean(duration), stats::median(duration),
-      as.numeric(stats::quantile(duration, 0.9, names = FALSE))
-    ),
-    count = c(NA_integer_, length(duration), rep(NA_integer_, 4L))
+  seconds <- c(responses$meta$wall_seconds %||% NA_real_, sum(duration),
+               mean(duration), stats::median(duration),
+               stats::quantile(duration, 0.9, names = FALSE))
+  values <- ifelse(is.finite(seconds), sprintf("%.2f seconds", seconds), "not recorded")
+  data.frame(
+    Metric = c("Total wall time", "Recorded calls", "Total call time",
+               "Mean per call", "Median per call", "90th percentile per call"),
+    Value = append(values, as.character(length(duration)), after = 1L)
   )
+}
+
+# The studio and its offline download use the same tables.
+.panel_gui_tables <- function(responses, amce = NULL) {
+  meta <- responses$meta
+  diagnostics <- LLMR.shiny::diagnostics_table(responses)
+  diagnostics$served_model <- diagnostics$served_model %||% NA_character_
+  recorded <- vapply(meta$adjustments, is.data.frame, logical(1))
+  diagnostics$not_sent <- diagnostics$not_sent %||%
+    if (length(recorded) && all(recorded)) "none" else NA_character_
+  diagnostics$reused_calls <- if (identical(meta$mode, "demo")) 0L else
+    diagnostics$reused_calls %||% NA_integer_
+
+  shares <- .panel_gui_run_shares(responses)
+  pooled <- if (nrow(shares)) {
+    stats::aggregate(cbind(n, n_valid) ~ item_id + response, data = shares, FUN = sum)
+  } else {
+    shares[, c("item_id", "response", "n", "n_valid")]
+  }
+  pooled$share <- ifelse(pooled$n_valid > 0L, pooled$n / pooled$n_valid, NA_real_)
+  complete <- !shares$run %in% .panel_gui_incomplete_runs(responses)
+  list(responses = responses$data,
+       response_shares = tibble::as_tibble(pooled[order(pooled$item_id, pooled$response), ]),
+       run_summary = .panel_gui_run_summary(shares[complete, ]),
+       timing = .panel_gui_timing_summary(responses), bias = panel_bias_audit(responses),
+       diagnostics = diagnostics, benchmark = responses$benchmark$table,
+       amce = amce)
 }
 
 .panel_gui_datatable <- function(data, wide_column = NULL,
                                  wrap_columns = character(),
                                  identifier_columns = character(),
                                  hide_identifiers = FALSE,
-                                 page_length = 10L, dom = "t",
-                                 digits = 3L) {
-  data <- as.data.frame(data)
+                                 page_length = 10L) {
+  data <- LLMR.shiny::as_display_table(data)
   identifiers <- intersect(identifier_columns, names(data))
   if (length(identifiers)) {
     data <- data[c(setdiff(names(data), identifiers), identifiers)]
   }
-  data <- LLMR.shiny::as_display_table(data, digits = digits)
 
   safe_render <- DT::JS(paste0(
     "function(data, type, row, meta) {",
@@ -288,41 +234,25 @@ run_panel_studio <- function(...) {
     "td.style.lineHeight = '1.35';",
     "}"
   ))
-  column_defs <- list()
-  wide_target <- match(wide_column, names(data), nomatch = 0L) - 1L
-  wide_target <- wide_target[wide_target >= 0L]
-  if (length(wide_target)) {
+  column_defs <- list(list(targets = "_all", render = safe_render))
+  columns <- function(x) match(intersect(x, names(data)), names(data)) - 1L
+  wide <- columns(wide_column)
+  wrap <- columns(setdiff(wrap_columns, wide_column))
+  if (length(wide)) {
     column_defs[[length(column_defs) + 1L]] <- list(
-      targets = wide_target, width = "55%", render = safe_render,
-      createdCell = wrap_cell
-    )
+      targets = wide, width = "55%", createdCell = wrap_cell)
   }
-  wrap_targets <- match(
-    setdiff(intersect(wrap_columns, names(data)), wide_column),
-    names(data), nomatch = 0L
-  ) - 1L
-  wrap_targets <- wrap_targets[wrap_targets >= 0L]
-  if (length(wrap_targets)) {
+  if (length(wrap)) {
     column_defs[[length(column_defs) + 1L]] <- list(
-      targets = wrap_targets, width = "18%", render = safe_render,
-      createdCell = wrap_cell
-    )
+      targets = wrap, width = "18%", createdCell = wrap_cell)
   }
-  identifier_targets <- match(identifiers, names(data), nomatch = 0L) - 1L
-  identifier_targets <- identifier_targets[identifier_targets >= 0L]
-  if (length(identifier_targets)) {
+  if (length(identifiers)) {
     column_defs[[length(column_defs) + 1L]] <- list(
-      targets = identifier_targets,
-      width = "7%",
-      visible = !isTRUE(hide_identifiers)
-    )
+      targets = columns(identifiers), width = "7%", visible = !hide_identifiers)
   }
-  column_defs[[length(column_defs) + 1L]] <- list(
-    targets = "_all", render = safe_render
-  )
 
   options <- list(
-    dom = if (isTRUE(hide_identifiers)) "Bfrtip" else dom,
+    dom = if (isTRUE(hide_identifiers)) "Bfrtip" else "t",
     scrollX = TRUE,
     autoWidth = TRUE,
     pageLength = page_length,
@@ -353,14 +283,10 @@ run_panel_studio <- function(...) {
   }, character(1))
 }
 
-# Bundle the run's artifacts into a zip for the download handler: responses as
-# CSV, LLMR::report() text, and an optional comparison table as a second CSV. All
-# writes go through tempfile(); in demo mode the CSV gains a demo_notice column
-# and the report is prefixed, so deterministic offline output cannot pass as
-# model output once it leaves the app.
-.panel_gui_bundle_artifacts <- function(responses, file, demo = FALSE) {
+# Keep the run's settings separate from the session's current controls.
+.panel_gui_bundle_artifacts <- function(responses, file, log, amce = FALSE) {
   stopifnot(inherits(responses, "panel_responses"))
-  file <- normalizePath(file, mustWork = FALSE)
+  file <- file.path(normalizePath(dirname(file)), basename(file))
   out_dir <- tempfile("llmrpanel-artifacts-")
   dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
   old <- getwd()
@@ -368,32 +294,46 @@ run_panel_studio <- function(...) {
     setwd(old)
     unlink(out_dir, recursive = TRUE, force = TRUE)
   }, add = TRUE)
-  notice <- if (isTRUE(demo)) LLMR.shiny::demo_notice() else NULL
+  meta <- responses$meta
+  notice <- meta$demo_notice
 
   resp_df <- as.data.frame(tibble::as_tibble(responses))
   if ("profiles" %in% names(resp_df)) {
     resp_df$profiles <- .panel_gui_encode_profiles(resp_df$profiles)
   }
-  if (!is.null(notice)) resp_df$demo_notice <- notice
   utils::write.csv(resp_df, file.path(out_dir, "responses.csv"),
                    row.names = FALSE)
 
-  report_text <- paste(unclass(LLMR::report(responses)), collapse = "\n")
+  report_text <- LLMR.shiny::report_text(responses)
   if (!is.null(notice)) report_text <- paste(notice, report_text, sep = "\n\n")
   writeLines(report_text, file.path(out_dir, "report.txt"))
 
-  files <- c("responses.csv", "report.txt")
+  saveRDS(responses, file.path(out_dir, "result.rds"))
+  settings <- c(meta$settings, list(mode = meta$mode, runs = meta$runs,
+                                    amce = amce, demo_notice = notice))
+  saveRDS(settings, file.path(out_dir, "settings.rds"))
+  seeds <- c(panel = meta$panel_seed %||% NA_integer_,
+             assignment = meta$seed %||% NA_integer_)
+  saveRDS(seeds, file.path(out_dir, "seed.rds"))
+  destination <- file.path(out_dir, "run.jsonl")
+  if (!file.copy(log, destination)) {
+    abort("Could not copy the log for this run.")
+  }
+  script <- system.file("studio", "rebuild.R", package = "LLMRpanel", mustWork = TRUE)
+  if (!file.copy(script, out_dir)) abort("Could not copy rebuild.R.")
   benchmark <- responses$benchmark
   if (!is.null(benchmark)) {
     benchmark_df <- as.data.frame(benchmark$table)
     if (!is.null(notice)) benchmark_df$demo_notice <- notice
     utils::write.csv(benchmark_df, file.path(out_dir, "benchmark.csv"),
                      row.names = FALSE)
-    files <- c(files, "benchmark.csv")
   }
 
   setwd(out_dir)
-  utils::zip(zipfile = file, files = files)
+  if (utils::zip(zipfile = "run.zip", files = list.files()) != 0L ||
+      !file.copy("run.zip", file, overwrite = TRUE)) {
+    abort("Could not create the zip file. Check that zip is installed.")
+  }
   invisible(file)
 }
 
@@ -403,8 +343,8 @@ run_panel_studio <- function(...) {
     id = "main_nav",
     fillable = FALSE,
     theme = LLMR.shiny::llmr_theme("panel"),
-    sidebar = .panel_gui_sidebar(),
-    bslib::nav_panel("Silicon panel", .panel_gui_module_ui("panel"))
+    sidebar = LLMR.shiny::shell_sidebar(),
+    bslib::nav_panel("Silicon panel", shiny::uiOutput(shiny::NS("panel", "module_ui")))
   )
 }
 
@@ -413,35 +353,31 @@ run_panel_studio <- function(...) {
   .panel_gui_module_server("panel", shared)
 }
 
-.panel_gui_module_ui <- function(id) {
-  ns <- shiny::NS(id)
-  shiny::uiOutput(ns("module_ui"))
-}
-
 .panel_gui_module_server <- function(id, shared) {
   shiny::moduleServer(id, function(input, output, session) {
     ns <- session$ns
     panel <- shiny::reactiveVal(NULL)
     responses <- shiny::reactiveVal(NULL)
-    benchmark_result <- shiny::reactiveVal(NULL)
     amce_result <- shiny::reactiveVal(NULL)
-    run_elapsed <- shiny::reactiveVal(NULL)
-    run_is_demo <- shiny::reactiveVal(NULL)
+    run_log <- shiny::reactiveVal(NULL)
+    log_dir <- tempfile("llmrpanel-")
+    dir.create(log_dir, mode = "0700")
+    session$onSessionEnded(function() unlink(log_dir, recursive = TRUE))
     run_error <- shiny::reactiveVal(NULL)
     analysis_error <- shiny::reactiveVal(NULL)
     persona_source <- LLMRpanel::anes_2024_personas
-    # The fields offered for rendering; `ideology_score` is never rendered.
     persona_fields <- setdiff(names(persona_source), "ideology_score")
-    # The frame a panel is built from, restricted to the chosen fields. The
-    # build and the persona preview both use it, so the preview shows the
-    # text that is sent.
-    persona_frame_for <- function(columns) {
-      if (is.null(columns) || setequal(columns, persona_fields)) {
-        persona_source
-      } else {
-        .restrict_persona_frame(persona_source, columns)
-      }
-    }
+    selected_fields <- shiny::reactive({
+      # Shiny can send NULL when the last checkbox is cleared. Only an
+      # absent control should request the constructor's default fields.
+      if (!"persona_columns" %in% names(input)) return(NULL)
+      input$persona_columns %||% character()
+    })
+    panel_seed <- shiny::reactiveVal(NA_integer_)
+    revision <- shiny::reactiveVal(0L)
+    current_job <- shiny::reactiveVal(NULL)
+    completed <- shiny::reactiveVal(0L)
+    pieces <- list()
 
     output$module_ui <- shiny::renderUI({
       bslib::card(
@@ -541,7 +477,7 @@ run_panel_studio <- function(...) {
                     "Persona fields",
                     shiny::tags$p(
                       class = "text-muted",
-                      "All fields are included by default."
+                      "The initial selection includes only demographic fields."
                     ),
                     shiny::tags$div(
                       style = "max-height: 16rem; overflow-y: auto;",
@@ -554,9 +490,6 @@ run_panel_studio <- function(...) {
                           )
                         ),
                         choices = persona_fields,
-                        # Demographic fields only by default: selecting all 122
-                        # fields would push every prior attitude item into the
-                        # prompt (target leakage) and multiply its length.
                         selected = intersect(
                           LLMR::llm_persona_demographic_fields(persona_source),
                           persona_fields
@@ -647,7 +580,7 @@ run_panel_studio <- function(...) {
                   shiny::tagList(
                     "Tasks per persona ",
                     LLMR.shiny::help_tip(
-                      "Each task presents a new randomized set of profiles to each persona."
+                      "The studio draws profiles separately for each persona and task."
                     )
                   ),
                   value = 6, min = 2, max = 20, step = 1
@@ -724,7 +657,7 @@ run_panel_studio <- function(...) {
                       )
                     )
                   ),
-                  value = "yes=0.5, no=0.4, unsure=0.1"
+                  value = ""
                 ),
                 shiny::textInput(
                   ns("benchmark_name"), "Benchmark name",
@@ -746,6 +679,7 @@ run_panel_studio <- function(...) {
           if (identical(shared$mode(), "demo")) LLMR.shiny::demo_banner_ui(),
           shiny::uiOutput(ns("administer_plan")),
           shiny::uiOutput(ns("administer_action")),
+          shiny::uiOutput(ns("run_progress")),
           shiny::tags$hr(),
           shiny::uiOutput(ns("results"))
         )
@@ -755,370 +689,172 @@ run_panel_studio <- function(...) {
     output$run_error <- shiny::renderUI(run_error())
     output$analysis_error <- shiny::renderUI(analysis_error())
 
-    parse_error <- function(message) list(value = NULL, error = message)
-    parse_share_tokens <- function(txt, margin = NULL) {
-      # Delimiter positions retain empty fields, including a trailing field.
-      commas <- gregexpr(",", txt, fixed = TRUE)[[1]]
-      commas <- commas[commas > 0L]
-      tokens <- trimws(substring(
-        txt, c(1L, commas + 1L), c(commas - 1L, nchar(txt))
-      ))
-      values <- numeric(length(tokens))
-      levels <- character(length(tokens))
-      for (i in seq_along(tokens)) {
-        token <- tokens[[i]]
-        if (!nzchar(token)) {
-          message <- if (is.null(margin)) {
-            sprintf("Benchmark shares have an empty token at position %d.", i)
-          } else {
-            sprintf("Margin '%s' has an empty token at position %d.", margin, i)
-          }
-          return(parse_error(message))
-        }
-        equals <- regexpr("=", token, fixed = TRUE)[[1]]
-        if (equals < 0L) {
-          message <- if (is.null(margin)) {
-            sprintf("Benchmark token '%s' needs '='.", token)
-          } else {
-            sprintf("Margin '%s' has token '%s' without '='.", margin, token)
-          }
-          return(parse_error(paste(
-            message,
-            "Use level=share pairs and a decimal point for fractional shares."
-          )))
-        }
-        level <- trimws(substr(token, 1L, equals - 1L))
-        if (!nzchar(level)) {
-          message <- if (is.null(margin)) {
-            sprintf("Benchmark token '%s' has an empty level.", token)
-          } else {
-            sprintf("Margin '%s' has an empty level in token '%s'.", margin, token)
-          }
-          return(parse_error(message))
-        }
-        if (level %in% levels[seq_len(i - 1L)]) {
-          message <- if (is.null(margin)) {
-            sprintf("Benchmark level '%s' is repeated in token '%s'.", level, token)
-          } else {
-            sprintf("Margin '%s' repeats level '%s' in token '%s'.", margin, level, token)
-          }
-          return(parse_error(message))
-        }
-        value <- suppressWarnings(as.numeric(trimws(substring(token, equals + 1L))))
-        if (!is.finite(value) || value < 0) {
-          message <- if (is.null(margin)) {
-            sprintf("Benchmark share token '%s' is invalid.", token)
-          } else {
-            sprintf("Margin '%s' has invalid share token '%s'.", margin, token)
-          }
-          return(parse_error(paste(
-            message, "Enter one finite, nonnegative number after '='."
-          )))
-        }
-        levels[[i]] <- level
-        values[[i]] <- value
+    parse_opts <- function(txt) {
+      # Appending a delimiter keeps an empty final label for validation.
+      trimws(strsplit(paste0(txt %||% "", ","), ",", fixed = TRUE)[[1]])
+    }
+    parse_shares <- function(txt, margin = NULL) {
+      label <- if (is.null(margin)) "Benchmark" else sprintf("Margin '%s'", margin)
+      tokens <- parse_opts(txt)
+      equals <- regexpr("=", tokens, fixed = TRUE)
+      levels <- trimws(substr(tokens, 1L, equals - 1L))
+      values <- suppressWarnings(as.numeric(trimws(substring(tokens, equals + 1L))))
+      invalid <- which(equals < 1L | !nzchar(levels) | is.na(values))
+      if (length(invalid)) {
+        i <- invalid[1]
+        abort(sprintf("%s has an invalid entry '%s' at position %d. Use level=share pairs and a decimal point for fractional shares.",
+                      label, tokens[i], i))
       }
-      list(value = stats::setNames(values, levels), error = NULL)
+      duplicate <- anyDuplicated(levels)
+      if (!is.null(margin) && duplicate) {
+        abort(sprintf("%s repeats level '%s' in token '%s'.",
+                      label, levels[duplicate], tokens[duplicate]))
+      }
+      stats::setNames(values, levels)
     }
     parse_margins <- function(txt) {
-      lines <- trimws(unlist(strsplit(txt %||% "", "\n", fixed = TRUE)))
-      if (!any(nzchar(lines))) {
-        return(parse_error("Enter at least one population margin."))
-      }
+      lines <- trimws(strsplit(txt %||% "", "\n", fixed = TRUE)[[1]])
+      if (!any(nzchar(lines))) abort("Enter at least one population margin.")
       out <- list()
       for (i in which(nzchar(lines))) {
-        ln <- lines[[i]]
-        colon <- regexpr(":", ln, fixed = TRUE)[[1]]
-        if (colon < 0L) {
-          return(parse_error(sprintf(
-            "Population margin line %d ('%s') needs ':' after the margin name.", i, ln
-          )))
+        colon <- regexpr(":", lines[i], fixed = TRUE)
+        name <- trimws(substr(lines[i], 1L, colon - 1L))
+        if (!nzchar(name)) {
+          abort(sprintf("Population margin line %d needs a name followed by a colon.", i))
         }
-        nm <- trimws(substr(ln, 1L, colon - 1L))
-        if (!nzchar(nm)) {
-          return(parse_error(sprintf(
-            "Population margin line %d ('%s') has an empty margin name.", i, ln
-          )))
+        if (name %in% names(out)) {
+          abort(sprintf("Population margin line %d repeats the name '%s'.", i, name))
         }
-        if (nm %in% names(out)) {
-          return(parse_error(sprintf(
-            "Population margin line %d repeats the name '%s'.", i, nm
-          )))
-        }
-        shares <- parse_share_tokens(substring(ln, colon + 1L), margin = nm)
-        if (!is.null(shares$error)) return(shares)
-        total <- sum(shares$value)
-        if (!is.finite(total) || total <= 0) {
-          return(parse_error(sprintf(
-            "Margin '%s' must have a positive, finite total weight.", nm
-          )))
-        }
-        out[[nm]] <- shares$value
-      }
-      list(value = out, error = NULL)
-    }
-    parse_attributes <- function(txt) {
-      lines <- trimws(unlist(strsplit(txt %||% "", "\n", fixed = TRUE)))
-      lines <- lines[nzchar(lines)]
-      out <- list()
-      for (ln in lines) {
-        nm <- trimws(sub(":.*$", "", ln))
-        values <- trimws(unlist(
-          strsplit(sub("^[^:]*:", "", ln), ",", fixed = TRUE)
-        ))
-        values <- unique(values[nzchar(values)])
-        if (nzchar(nm) && length(values)) out[[nm]] <- values
+        out[[name]] <- parse_shares(substring(lines[i], colon + 1L), name)
       }
       out
     }
-    parse_named_shares <- function(txt) {
-      txt <- trimws(txt %||% "")
-      if (!nzchar(txt)) {
-        return(parse_error("Enter benchmark shares as level=share pairs."))
+    parse_attributes <- function(txt) {
+      lines <- trimws(strsplit(txt %||% "", "\n", fixed = TRUE)[[1]])
+      lines <- lines[nzchar(lines)]
+      bad <- !grepl(":", lines, fixed = TRUE)
+      if (any(bad)) {
+        abort(sprintf("Enter `attributes` as name: level, level. Check %s.", .show_value(lines[bad])))
       }
-      parse_share_tokens(txt)
+      stats::setNames(lapply(sub("^[^:]*:", "", lines), parse_opts),
+                      trimws(sub(":.*$", "", lines)))
     }
-    parse_opts <- function(txt) {
-      x <- trimws(unlist(strsplit(txt %||% "", ",", fixed = TRUE))); x[nzchar(x)]
-    }
-    build_panel_action_state <- shiny::reactive({
+    input_error <- function(e) list(error = conditionMessage(e))
+
+    build_inputs <- shiny::reactive(tryCatch({
+      if (!is.null(current_job())) abort("Wait for the run to finish or stop it first.")
       source <- input$source %||% "margins"
-      anes_mode <- input$anes_mode %||% "draw"
-      if (.panel_gui_uses_panel_size(source, anes_mode)) {
-        panel_n <- suppressWarnings(as.integer(input$n %||% 30L))
-        if (length(panel_n) != 1L || is.na(panel_n) || panel_n < 2L) {
-          return(list(
-            enabled = FALSE,
-            reason = "Set panel size to an integer of at least 2."
-          ))
-        }
+      mode <- input$anes_mode %||% "draw"
+      n <- if (source != "anes" || mode != "selected") input$n %||% 30L
+      if (!is.null(n)) {
+        .check_count(n, "n")
+        if (n < 2L) abort("Set panel size to an integer of at least 2.")
       }
+      seed <- .panel_gui_seed(input$seed)
       if (identical(source, "anes")) {
-        columns <- input$persona_columns
-        if (is.null(columns)) columns <- persona_fields
-        if (!length(columns)) {
-          return(list(
-            enabled = FALSE,
-            reason = "Select at least one persona field."
-          ))
-        }
-        if (identical(anes_mode, "selected") && !length(persona_rows())) {
-          return(list(
-            enabled = FALSE,
-            reason = "Select at least one respondent."
-          ))
-        }
+        rows <- if (identical(mode, "selected")) persona_rows()
+        if (identical(mode, "selected") && !length(rows)) abort("Select at least one respondent.")
+        columns <- selected_fields()
+        if (!is.null(columns)) .check_fields(columns, persona_fields, "columns")
+        list(source = source, n = n, rows = rows, columns = columns, seed = seed)
       } else {
         margins <- parse_margins(input$margins)
-        if (!is.null(margins$error)) {
-          return(list(
-            enabled = FALSE,
-            reason = margins$error
-          ))
-        }
-        if (!nzchar(trimws(input$persona_tmpl %||% ""))) {
-          return(list(
-            enabled = FALSE,
-            reason = "Enter a persona template."
-          ))
-        }
+        template <- trimws(input$persona_tmpl %||% "")
+        .check_margins(margins, template)
+        list(source = source, n = n, margins = margins, template = template, seed = seed)
       }
-      list(enabled = TRUE, reason = NULL)
-    })
-    administer_action_state <- shiny::reactive({
-      if (is.null(panel())) {
-        return(list(
-          enabled = FALSE,
-          reason = "Build a panel before administering the instrument."
-        ))
-      }
-      runs <- suppressWarnings(as.integer(input$runs %||% 1L))
-      if (length(runs) != 1L || is.na(runs) || runs < 1L || runs > 20L) {
-        return(list(
-          enabled = FALSE,
-          reason = "Set runs to an integer from 1 through 20."
-        ))
-      }
-      instrument_type <- input$instrument_type %||% "choice"
-      if (identical(instrument_type, "conjoint")) {
+    }, error = input_error))
+
+    administer_inputs <- shiny::reactive(tryCatch({
+      if (!is.null(current_job())) abort("The panel is running.")
+      if (is.null(panel())) abort("Build a panel before administering the instrument.")
+      .check_panel(panel())
+      runs <- input$runs %||% 1L
+      .check_count(runs, "runs")
+      if (runs > 20L) abort("Set runs to an integer from 1 through 20.")
+      seed <- .panel_gui_seed(input$seed)
+      if (identical(input$instrument_type, "conjoint")) {
         attributes <- parse_attributes(input$conjoint_attributes)
-        if (length(attributes) < 2L ||
-            any(vapply(attributes, length, integer(1)) < 2L)) {
-          return(list(
-            enabled = FALSE,
-            reason = paste(
-              "Enter at least two conjoint attributes with at least two",
-              "levels each."
-            )
-          ))
-        }
+        tasks <- input$conjoint_tasks %||% 6L
+        profiles <- input$conjoint_profiles %||% 2L
         question <- trimws(input$conjoint_question %||% "")
-        if (!nzchar(question)) {
-          return(list(
-            enabled = FALSE,
-            reason = "Enter a conjoint question before administering."
-          ))
+        .check_conjoint(attributes, tasks, profiles, min_levels = 2L)
+        .check_item_text(question, "question")
+        if (tasks < 2 || tasks > 20 || profiles < 2 || profiles > 5) {
+          abort("Set conjoint tasks to 2 through 20 and profiles to 2 through 5.")
         }
-        tasks <- suppressWarnings(as.integer(input$conjoint_tasks %||% 6L))
-        profiles <- suppressWarnings(
-          as.integer(input$conjoint_profiles %||% 2L)
-        )
-        if (length(tasks) != 1L || is.na(tasks) ||
-            tasks < 2L || tasks > 20L ||
-            length(profiles) != 1L || is.na(profiles) ||
-            profiles < 2L || profiles > 5L) {
-          return(list(
-            enabled = FALSE,
-            reason = paste(
-              "Set conjoint tasks to 2 through 20 and profiles to 2 through 5."
-            )
-          ))
-        }
+        spec <- list(attributes = attributes, tasks = tasks, profiles = profiles,
+                     question = question)
       } else {
-        if (!nzchar(trimws(input$item_text %||% ""))) {
-          return(list(
-            enabled = FALSE,
-            reason = "Enter a question before administering the instrument."
-          ))
-        }
-        if (length(parse_opts(input$item_opts)) < 2L) {
-          return(list(
-            enabled = FALSE,
-            reason = paste(
-              "Enter at least two response options before administering the",
-              "instrument."
-            )
-          ))
+        choice <- item_choice("q1", trimws(input$item_text %||% ""), parse_opts(input$item_opts))
+        spec <- list(instrument = panel_instrument(choice), tasks = 1L)
+      }
+      mode <- shared$mode()
+      if (!isTRUE(mode %in% c("live", "demo"))) abort("Select a run mode.")
+      revision()
+      logging <- LLMR::llm_log_active()
+      if (mode == "live") {
+        .check_item_text(shared$model(), "model")
+        if (!identical(logging$reuse, "only") && !isTRUE(shared$can_run())) {
+          abort("Set the provider API key in the environment before starting a live run.")
         }
       }
-      if (identical(shared$mode(), "live") &&
-          !nzchar(trimws(shared$model() %||% ""))) {
-        return(list(
-          enabled = FALSE,
-          reason = "Enter a model before starting a live run."
-        ))
-      }
-      if (identical(shared$mode(), "live") && !isTRUE(shared$can_run())) {
-        return(list(
-          enabled = FALSE,
-          reason = paste(
-            "Set the provider API key in the environment before starting a",
-            "live run."
-          )
-        ))
-      }
-      list(enabled = TRUE, reason = NULL)
-    })
-    benchmark_action_state <- shiny::reactive({
+      c(spec, list(
+        panel = panel(), panel_seed = panel_seed(), seed = seed, runs = as.integer(runs),
+        mode = mode, logging = logging, provider = shared$provider(), model = shared$model(),
+        temperature = shared$temperature(), max_tokens = shared$max_tokens(),
+        reasoning_effort = shared$reasoning_effort(),
+        n_calls = as.integer(nrow(panel()) * spec$tasks * runs)
+      ))
+    }, error = input_error))
+
+    benchmark_inputs <- shiny::reactive(tryCatch({
       r <- responses()
-      if (is.null(r)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Administer a choice item before comparing it with a benchmark."
-        ))
-      }
-      if (!is.null(r$instrument$conjoint)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Benchmark shares require choice-item responses."
-        ))
-      }
-      closed <- r$data[r$data$type != "open", , drop = FALSE]
-      if (!nrow(closed)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Benchmark shares require closed-item responses."
-        ))
-      }
-      if (all(closed$success %in% FALSE)) {
-        return(list(
-          enabled = FALSE,
-          reason = paste(
-            "A benchmark cannot be compared because every administration",
-            "failed."
-          )
-        ))
-      }
-      shares <- parse_named_shares(input$benchmark)
-      if (!is.null(shares$error)) {
-        return(list(
-          enabled = FALSE,
-          reason = shares$error
-        ))
-      }
-      if (!nzchar(trimws(input$benchmark_name %||% ""))) {
-        return(list(
-          enabled = FALSE,
-          reason = "Enter a benchmark name."
-        ))
-      }
-      list(enabled = TRUE, reason = NULL)
-    })
+      if (is.null(r)) abort("Administer a choice item before comparing it with a benchmark.")
+      if (!is.null(r$instrument$conjoint)) abort("Benchmark shares require choice-item responses.")
+      text <- trimws(input$benchmark %||% "")
+      if (!nzchar(text)) abort("Enter benchmark shares as level=share pairs.")
+      shares <- parse_shares(text)
+      name <- trimws(input$benchmark_name %||% "")
+      if (!nzchar(name)) abort("Enter a benchmark name.")
+      bench <- data.frame(item_id = "q1", response = names(shares),
+                          share = unname(shares))
+      list(value = panel_benchmark(r, bench, name))
+    }, error = input_error))
 
     output$administer_action <- shiny::renderUI({
-      state <- administer_action_state()
-      .panel_gui_primary_action(
-        ns("administer"), "Administer to panel",
-        state$enabled, state$reason
-      )
+      if (!is.null(current_job())) return(shiny::actionButton(ns("stop"), "Stop"))
+      .panel_gui_primary_action(ns("administer"), "Administer to panel", administer_inputs()$error)
     })
     output$benchmark_action <- shiny::renderUI({
-      state <- benchmark_action_state()
-      .panel_gui_primary_action(
-        ns("compare_benchmark"), "Compare with benchmark",
-        state$enabled, state$reason
-      )
+      .panel_gui_primary_action(ns("compare_benchmark"), "Compare with benchmark",
+                                benchmark_inputs()$error)
     })
     output$build_panel_action <- shiny::renderUI({
-      state <- build_panel_action_state()
-      .panel_gui_primary_action(
-        ns("build_panel"), "Build panel",
-        state$enabled, state$reason
-      )
+      .panel_gui_primary_action(ns("build_panel"), "Build panel", build_inputs()$error)
     })
     output$max_tokens_status <- shiny::renderUI({
       value <- shared$max_tokens()
-      effective <- .panel_gui_effective_max_tokens(value)
-      text <- if (.panel_gui_max_tokens_is_blank(value)) {
-        sprintf(
-          paste(
-            "Effective max output tokens per response: %s. The sidebar field",
-            "is blank, so LLMRpanel uses this package default."
-          ),
-          format(effective, scientific = FALSE, trim = TRUE)
-        )
+      text <- if (is.null(value) || is.na(value) || !nzchar(trimws(value))) {
+        "The sidebar field is blank. The studio sends no output limit."
       } else {
-        sprintf(
-          "Effective max output tokens per response: %s, from the sidebar.",
-          format(effective, scientific = FALSE, trim = TRUE)
-        )
+        sprintf("Maximum output tokens per response: %s, from the sidebar.", value)
       }
       shiny::tags$p(class = "text-muted", text)
     })
 
-    warn_card <- function(msg) bslib::card(class = "border-warning", bslib::card_body(msg))
-    administer_warning <- function(message, ui = NULL) {
-      if (is.null(ui)) ui <- warn_card(message)
-      run_error(ui)
+    administer_warning <- function(message) {
+      run_error(bslib::card(class = "border-warning", bslib::card_body(message)))
       shiny::showNotification(message, type = "warning", session = session)
       invisible(NULL)
     }
     reset_results <- function() {
       responses(NULL)
-      benchmark_result(NULL)
       amce_result(NULL)
-      run_elapsed(NULL)
-      run_is_demo(NULL)
+      if (!is.null(run_log())) unlink(run_log())
+      run_log(NULL)
       analysis_error(NULL)
     }
-    plan_label <- function(n_calls) {
-      sprintf(
-        "Administer panel (%d expected response rows; retries excluded)",
-        n_calls
-      )
-    }
-
-    # The ANES persona picker (shared module); returns the chosen row indices.
     persona_rows <- LLMR.shiny::persona_selector_server(
       "personas", persona_source, empty_selection_note = NULL
     )
@@ -1128,12 +864,13 @@ run_panel_studio <- function(...) {
       if (!length(rows)) {
         return("Select a persona row above to inspect the text sent for it.")
       }
-      columns <- input$persona_columns
+      columns <- selected_fields()
       if (!is.null(columns) && !length(columns)) {
         return("Select at least one persona field.")
       }
       row <- rows[[1]]
-      text <- as.character(.render_persona_text(persona_frame_for(columns), row))
+      preview <- panel_from_personas(persona_source, rows = row, columns = columns)
+      text <- preview$persona[[1]]
       paste0(
         "Source row ", row,
         if (length(rows) > 1L) " (the first selected row)" else "",
@@ -1144,59 +881,19 @@ run_panel_studio <- function(...) {
 
     shiny::observeEvent(input$build_panel, {
       run_error(NULL)
-      source <- input$source %||% "margins"
-      anes_mode <- input$anes_mode %||% "draw"
-      panel_n <- NULL
-      if (.panel_gui_uses_panel_size(source, anes_mode)) {
-        panel_n <- suppressWarnings(as.integer(input$n %||% 30L))
-        if (length(panel_n) != 1L || is.na(panel_n) || panel_n < 2L) {
-          administer_warning("Panel size must be an integer of at least 2.")
-          return()
-        }
-      }
-      draw_seed <- .panel_gui_seed(input$seed)
-      res <- if (identical(source, "anes")) {
-        columns <- input$persona_columns
-        if (is.null(columns)) columns <- persona_fields
-        if (!length(columns)) {
-          administer_warning("Select at least one persona field.")
-          return()
-        }
-        rows <- if (identical(anes_mode, "selected")) {
-          persona_rows()
+      args <- build_inputs()
+      if (!is.null(args$error)) return(administer_warning(args$error))
+      res <- LLMR.shiny::safe_llmr_call({
+        if (!is.na(args$seed)) set.seed(args$seed)
+        if (identical(args$source, "anes")) {
+          panel_from_personas(persona_source, n = args$n, rows = args$rows,
+                              columns = args$columns)
         } else {
-          integer(0)
+          panel_from_margins(args$margins, args$n, args$template)
         }
-        if (identical(anes_mode, "selected") && !length(rows)) {
-          administer_warning("Select at least one respondent.")
-          return()
-        }
-        LLMR.shiny::safe_llmr_call({
-          if (!is.na(draw_seed)) set.seed(draw_seed)
-          panel_from_personas(
-            persona_frame_for(columns),
-            rows = if (identical(anes_mode, "selected")) rows else NULL,
-            n = if (identical(anes_mode, "selected")) NULL else panel_n
-          )
-        }, shared$provider())
-      } else {
-        margins <- parse_margins(input$margins)
-        if (!is.null(margins$error)) {
-          administer_warning(margins$error)
-          return()
-        }
-        template <- trimws(input$persona_tmpl %||% "")
-        if (!nzchar(template)) {
-          administer_warning("Enter a persona template.")
-          return()
-        }
-        LLMR.shiny::safe_llmr_call({
-          if (!is.na(draw_seed)) set.seed(draw_seed)
-          panel_from_margins(margins$value, n = panel_n,
-                             persona_template = template)
-        }, shared$provider())
-      }
+      }, shared$provider())
       if (!res$ok) { run_error(res$ui); return() }
+      panel_seed(args$seed)
       panel(res$value)
       reset_results()
       bslib::accordion_panel_open(
@@ -1209,272 +906,164 @@ run_panel_studio <- function(...) {
       shiny::tags$p(class = "text-success", paste0("Panel of ", nrow(panel()), " personas built."))
     })
 
-    planned_runs <- shiny::reactive({
-      value <- suppressWarnings(as.integer(input$runs %||% 1L))
-      if (length(value) != 1L || is.na(value) || value < 1L) 1L else value
-    })
-    planned_items <- shiny::reactive({
-      if (!identical(input$instrument_type %||% "choice", "conjoint")) {
-        return(1L)
-      }
-      value <- suppressWarnings(as.integer(input$conjoint_tasks %||% 6L))
-      if (length(value) != 1L || is.na(value) || value < 1L) 6L else value
-    })
-    planned_calls <- shiny::reactive({
-      if (is.null(panel())) return(0L)
-      as.integer(nrow(panel()) * planned_items() * planned_runs())
-    })
-
     output$administer_plan <- shiny::renderUI({
       if (is.null(panel())) {
         return(shiny::tags$p(
           class = "text-muted",
-          "Build a panel to preview the administration scale."
+          "Build a panel to see how many requests the run may send."
         ))
       }
-      n_calls <- planned_calls()
-      runs <- planned_runs()
-      if (identical(shared$mode(), "demo")) {
-        return(shiny::tags$p(
-          class = "text-muted",
-          sprintf(
-            paste0(
-              "%d run(s) produce %d deterministic response rows and make no ",
-              "API calls."
-            ),
-            runs, n_calls
-          )
-        ))
-      }
-      shiny::tags$p(
-        class = "text-muted",
-        sprintf(
-          paste0(
-            "%d run(s), %d planned API calls, and %d expected response rows; ",
-            "retries are excluded. Live runs above %d calls require confirmation."
-          ),
-          runs, n_calls, n_calls, .panel_gui_large_run_threshold
-        )
-      )
+      job <- administer_inputs()
+      if (!is.null(job$error)) return(NULL)
+      note <- if (job$mode == "demo") "The demo makes no API calls." else
+        if (identical(job$logging$reuse, "only")) "The studio reads the log and sends nothing." else
+        if (isTRUE(job$logging$reuse)) "The studio reads matching replies and sends the rest." else
+          "The studio records replies from the provider."
+      shiny::tags$p(class = "text-muted",
+        sprintf("%d run(s), %d expected response rows.", job$runs, job$n_calls), note,
+        if (job$mode == "live" && !identical(job$logging$reuse, "only"))
+          sprintf("Up to %d calls excluding retries. Runs above %d need confirmation.",
+                  job$n_calls, .panel_gui_large_run_threshold))
     })
 
     shiny::observe({
-      if (is.null(panel()) || !identical(shared$mode(), "live")) {
-        shared$set_plan(0L)
-        return()
-      }
-      n_calls <- planned_calls()
-      shared$set_plan(n_calls, plan_label(n_calls))
+      job <- current_job() %||% administer_inputs()
+      live <- identical(job$mode, "live") && !identical(job$logging$reuse, "only")
+      shiny::isolate(shared$set_plan(if (live) job$n_calls else 0L, "Panel (maximum before retries)"))
     })
 
-    administer_inputs <- function() {
-      if (is.null(panel())) {
-        administer_warning("Build a panel before administering the instrument.")
-        return(NULL)
-      }
-      runs <- suppressWarnings(as.integer(input$runs %||% 1L))
-      if (length(runs) != 1L || is.na(runs) || runs < 1L || runs > 20L) {
-        administer_warning("Runs must be an integer from 1 through 20.")
-        return(NULL)
-      }
-      instrument_type <- input$instrument_type %||% "choice"
-      if (identical(instrument_type, "conjoint")) {
-        attributes <- parse_attributes(input$conjoint_attributes)
-        if (length(attributes) < 2L ||
-            any(vapply(attributes, length, integer(1)) < 2L)) {
-          administer_warning(
-            "Enter at least two conjoint attributes with at least two levels each."
-          )
-          return(NULL)
-        }
-        tasks <- suppressWarnings(as.integer(input$conjoint_tasks %||% 6L))
-        profiles <- suppressWarnings(as.integer(input$conjoint_profiles %||% 2L))
-        question <- trimws(input$conjoint_question %||% "")
-        if (!nzchar(question)) {
-          administer_warning("Enter a conjoint question.")
-          return(NULL)
-        }
-        if (is.na(tasks) || tasks < 2L || tasks > 20L ||
-            is.na(profiles) || profiles < 2L || profiles > 5L) {
-          administer_warning(
-            "Conjoint tasks must be 2 through 20 and profiles must be 2 through 5."
-          )
-          return(NULL)
-        }
-        item_text <- NULL
-        opts <- NULL
-        n_items <- tasks
-      } else {
-        item_text <- trimws(input$item_text %||% "")
-        if (!nzchar(item_text)) {
-          administer_warning("Enter a question before administering the instrument.")
-          return(NULL)
-        }
-        opts <- parse_opts(input$item_opts)
-        if (length(opts) < 2L) {
-          administer_warning(
-            "Enter at least two response options before administering the instrument."
-          )
-          return(NULL)
-        }
-        attributes <- NULL
-        tasks <- NULL
-        profiles <- NULL
-        question <- NULL
-        n_items <- 1L
-      }
-      mode <- shared$mode()
-      if (identical(mode, "live") && !nzchar(trimws(shared$model() %||% ""))) {
-        administer_warning("Enter a model before starting a live run.")
-        return(NULL)
-      }
-      if (identical(mode, "live") && !shared$can_run()) {
-        administer_warning(
-          "Set the provider API key in the environment before starting a live run.",
-          LLMR.shiny::live_run_blocker_ui(shared$key())
-        )
-        return(NULL)
-      }
-      list(
-        panel = panel(),
-        instrument_type = instrument_type,
-        item_text = item_text,
-        opts = opts,
-        attributes = attributes,
-        tasks = tasks,
-        profiles = profiles,
-        conjoint_question = question,
-        runs = runs,
-        mode = mode,
-        seed = .panel_gui_seed(input$seed),
-        provider = shared$provider(),
-        model = shared$model(),
-        temperature = shared$temperature(),
-        max_tokens = .panel_gui_effective_max_tokens(shared$max_tokens()),
-        reasoning_effort = shared$reasoning_effort(),
-        n_calls = as.integer(nrow(panel()) * n_items * runs)
-      )
+    changed <- function(job) {
+      if (job$mode != "live" || identical(job$logging, LLMR::llm_log_active())) return(FALSE)
+      revision(revision() + 1L)
+      administer_warning("Logging changed. Check the call estimate and start again.")
+      TRUE
     }
 
+    # Draw once and reuse the same grid for every repetition. The browser
+    # can change controls during a run without changing its assignments.
     administer_panel <- function(job) {
-      run_error(NULL)
-      analysis_error(NULL)
-      run_call <- function(show_progress = FALSE) {
+      reset_results()
+      res <- LLMR.shiny::safe_llmr_call({
         if (!is.na(job$seed)) set.seed(job$seed)
-        instrument <- if (identical(job$instrument_type, "conjoint")) {
-          design <- conjoint_design(
-            job$attributes,
-            n_tasks = job$tasks,
-            profiles_per_task = job$profiles
-          )
-          conjoint_instrument(design, question = job$conjoint_question)
-        } else {
-          panel_instrument(item_choice("q1", job$item_text, job$opts))
+        if (is.null(job$instrument)) {
+          design <- conjoint_design(job$attributes, job$tasks, job$profiles)
+          job$instrument <- conjoint_instrument(design, job$question)
         }
         cfg <- LLMR.shiny::build_llm_config(
-          job$provider,
-          job$model,
-          temperature = job$temperature,
-          max_tokens = job$max_tokens,
-          reasoning_effort = job$reasoning_effort
+          job$provider, job$model, temperature = job$temperature,
+          max_tokens = job$max_tokens, reasoning_effort = job$reasoning_effort
         )
-        runner <- LLMR.shiny::build_runner(
-          job$mode, .panel_gui_demo_responder()
-        )
-        completed <- 0L
-        if (isTRUE(show_progress)) {
-          base_runner <- runner
-          runner <- function(experiments, ...) {
-            total_calls <- nrow(experiments)
-            pieces <- vector("list", total_calls)
-            for (i in seq_len(total_calls)) {
-              pieces[[i]] <- base_runner(
-                experiments[i, , drop = FALSE], ...
-              )
-              completed <<- completed + 1L
-              shiny::incProgress(
-                1 / job$n_calls,
-                detail = sprintf(
-                  "%d of %d calls complete", completed, job$n_calls
-                )
-              )
-            }
-            do.call(rbind, pieces)
-          }
-        }
-        # Reusing the random seed preserves option orders and conjoint profile
-        # assignments across repeated administrations.
-        run_seed <- if (!is.na(job$seed)) {
-          job$seed
-        } else if (job$runs > 1L) {
-          sample.int(.Machine$integer.max, 1L)
-        } else {
-          NA_integer_
-        }
-        run_results <- lapply(seq_len(job$runs), function(run) {
-          if (!is.na(run_seed)) set.seed(run_seed)
-          panel_administer(
-            job$panel, instrument, cfg,
-            confirm = TRUE, .runner = runner
-          )
-        })
-        .panel_gui_combine_runs(run_results)
-      }
+        if (is.na(job$seed) && job$runs > 1L) job$seed <- sample.int(.Machine$integer.max, 1L)
+        if (!is.na(job$seed)) set.seed(job$seed)
+        job$grid <- .panel_build_grid(job$panel, job$instrument, cfg)
+        job$meta <- .panel_meta(job$panel, job$instrument, cfg)
+        job$meta$versions["LLMR.shiny"] <- as.character(getNamespaceVersion("LLMR.shiny"))
+        job$meta$seed <- job$seed
+        job$meta$panel_seed <- job$panel_seed
+        job$meta$mode <- job$mode
+        if (job$mode == "demo") job$meta$demo_notice <- LLMR.shiny::demo_notice()
+        job$meta$runs <- job$runs
+        job$meta$planned_calls <- job$n_calls
+        job$started <- proc.time()[["elapsed"]]
+        job$log <- tempfile(tmpdir = log_dir, fileext = ".jsonl")
+        job$runner <- LLMR.shiny::build_runner(
+          job$mode, .panel_gui_demo_responder(job$instrument$items[[1]]$options),
+          in_process = TRUE, log = job$log)
+        job
+      }, job$provider)
+      if (!res$ok) { run_error(res$ui); return() }
+      completed(0L)
+      current_job(res$value)
+    }
 
-      started <- proc.time()[["elapsed"]]
-      if (identical(job$mode, "live")) {
-        shared$set_plan(job$n_calls, plan_label(job$n_calls))
-        res <- LLMR.shiny::safe_llmr_call(
-          shiny::withProgress(
-            message = "Administering panel",
-            detail = sprintf("0 of %d calls complete", job$n_calls),
-            value = 0,
-            run_call(show_progress = TRUE)
-          ),
-          job$provider
-        )
-      } else {
-        res <- LLMR.shiny::safe_llmr_call(
-          run_call(show_progress = FALSE),
-          job$provider
-        )
+    finish_run <- function(job, status) {
+      current_job(NULL)
+      if (!length(pieces)) return()
+      grid <- do.call(rbind, pieces)
+      pieces <<- list()
+      res <- LLMR.shiny::safe_llmr_call(
+        .panel_parse_responses(grid, job$instrument, job$panel, job$meta), job$provider)
+      if (!res$ok) { run_error(res$ui); return() }
+      result <- res$value
+      result$meta$status <- status
+      result$meta$wall_seconds <- proc.time()[["elapsed"]] - job$started
+      if (job$mode == "demo") {
+        result$data <- LLMR.shiny::annotate_demo_result(result$data)
+        result$usage <- LLMR.shiny::annotate_demo_result(result$usage)
+        grid <- result$usage
       }
-      elapsed <- proc.time()[["elapsed"]] - started
-      if (!res$ok) {
-        run_elapsed(NULL)
-        run_error(res$ui)
-        return()
-      }
-      responses(res$value)
-      benchmark_result(NULL)
-      amce_result(NULL)
-      run_elapsed(elapsed)
-      run_is_demo(identical(job$mode, "demo"))
-      usage <- if (identical(job$mode, "demo")) {
-        list(result_rows = nrow(res$value$data))
-      } else {
-        out <- LLMR.shiny::extract_token_counts(
-          res$value$usage, fallback_calls = job$n_calls
-        )
-        out$calls <- job$n_calls
-        out$result_rows <- nrow(res$value$data)
-        out
-      }
+      responses(result)
+      run_log(job$log)
+      # Give usage rows distinct IDs across repetitions of the same grid.
+      grid$request_id <- seq_len(nrow(grid))
+      usage <- LLMR.shiny::extract_token_counts(grid)
+      usage$result_rows <- nrow(grid)
       shared$add_usage(usage)
     }
 
+    output$run_progress <- shiny::renderUI({
+      job <- current_job()
+      if (is.null(job)) return(NULL)
+      shiny::tagList(
+        shiny::tags$progress(value = completed(), max = job$n_calls),
+        shiny::tags$span(role = "status", sprintf(" %d of %d complete", completed(), job$n_calls))
+      )
+    })
+
+    shiny::observeEvent(input$stop, {
+      job <- current_job()
+      if (!is.null(job)) finish_run(job, "stopped")
+    }, priority = 1)
+
+    # A job change or the timer starts a chunk. The browser can stop
+    # the run between live requests.
+    shiny::observe({
+      job <- current_job()
+      if (is.null(job)) return()
+      if (shiny::isolate(changed(job))) return(shiny::isolate(finish_run(job, "stopped")))
+      done <- shiny::isolate(completed())
+      size <- nrow(job$grid)
+      first <- done %% size + 1L
+      chunk_size <- if (identical(job$mode, "live")) 1L else 25L
+      rows <- seq.int(first, min(size, first + chunk_size - 1L))
+      chunk <- job$grid[rows, ]
+      res <- LLMR.shiny::safe_llmr_call(
+        .panel_align_grid(chunk, job$runner(chunk)), job$provider)
+      if (!res$ok) {
+        run_error(res$ui)
+        shiny::isolate(finish_run(job, "failed"))
+        return()
+      }
+      part <- res$value
+      # The demo runner numbers its replies from one within each chunk.
+      if (identical(job$mode, "demo")) part$response_id <- paste0("demo-", rows)
+      if (job$runs > 1L) part$run <- as.integer(done %/% size + 1L)
+      pieces[[length(pieces) + 1L]] <<- part
+      done <- done + length(rows)
+      completed(done)
+      if (done == job$n_calls) {
+        shiny::isolate(finish_run(job, "complete"))
+      } else {
+        shiny::invalidateLater(50L, session)
+      }
+    })
+
+    pending <- NULL
     shiny::observeEvent(input$administer, {
       run_error(NULL)
       job <- administer_inputs()
-      if (is.null(job)) return()
-      if (identical(job$mode, "live") &&
+      if (!is.null(job$error)) return(administer_warning(job$error))
+      pending <<- NULL
+      if (changed(job)) return()
+      if (job$mode == "live" && !identical(job$logging$reuse, "only") &&
           job$n_calls > .panel_gui_large_run_threshold) {
+        pending <<- job
         shiny::showModal(shiny::modalDialog(
           title = "Confirm Large Live Run",
           shiny::tags$p(sprintf(
             paste0(
-              "This administration will make %d planned API calls across ",
-              "%d run(s) and produce %d expected response rows."
+              "This administration allows up to %d API calls across ",
+              "%d run(s) and expects %d response rows."
             ),
             job$n_calls, job$runs, job$n_calls
           )),
@@ -1499,121 +1088,42 @@ run_panel_studio <- function(...) {
     shiny::observeEvent(input$confirm_administer, {
       shiny::removeModal()
       run_error(NULL)
-      job <- administer_inputs()
-      if (is.null(job)) return()
-      administer_panel(job)
+      job <- pending
+      pending <<- NULL
+      if (is.null(job) || !identical(job, administer_inputs())) {
+        return(administer_warning("Settings changed. Check the call count and start again."))
+      }
+      if (!changed(job)) administer_panel(job)
     })
 
     shiny::observeEvent(input$compare_benchmark, {
       run_error(NULL)
-      if (is.null(responses())) {
-        administer_warning("Administer the instrument first.")
-        return()
-      }
-      if (!is.null(responses()$instrument$conjoint)) {
-        administer_warning(
-          "Benchmark shares are available for the choice-item instrument."
-        )
-        return()
-      }
-      bench <- parse_named_shares(input$benchmark)
-      if (!is.null(bench$error)) {
-        administer_warning(bench$error)
-        return()
-      }
-      benchmark_name <- trimws(input$benchmark_name %||% "")
-      if (!nzchar(benchmark_name)) {
-        administer_warning("Enter a benchmark name.")
-        return()
-      }
-      bench_df <- data.frame(item_id = "q1", response = names(bench$value),
-                             share = as.numeric(bench$value), stringsAsFactors = FALSE)
-      res <- LLMR.shiny::safe_llmr_call(
-        panel_benchmark(responses(), bench_df, benchmark_name = benchmark_name),
-        shared$provider())
-      if (!res$ok) { run_error(res$ui); return() }
-      benchmark_result(res$value)
+      res <- benchmark_inputs()
+      if (!is.null(res$error)) return(administer_warning(res$error))
+      responses(res$value)
     })
 
-    active_responses <- shiny::reactive({
-      if (!is.null(benchmark_result())) benchmark_result() else responses()
+    tables <- shiny::reactive({
+      shiny::req(responses())
+      .panel_gui_tables(responses(), amce_result())
     })
-
-
-    amce_action_state <- shiny::reactive({
-      r <- active_responses()
-      if (is.null(r) || is.null(r$instrument$conjoint)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Administer a conjoint instrument before estimating AMCEs."
-        ))
-      }
-      design <- r$instrument$conjoint
-      attributes <- design$attributes
-      profiles <- design$profiles
-      attribute_names <- if (is.list(attributes)) {
-        intersect(names(attributes), names(profiles))
-      } else {
-        character()
-      }
-      if (!is.data.frame(profiles) || !("task" %in% names(profiles)) ||
-          !length(attribute_names) ||
-          !all(c("profiles", "success", "response", "persona_id") %in%
-               names(r$data))) {
-        return(list(
-          enabled = FALSE,
-          reason = "The recorded conjoint design is incomplete."
-        ))
-      }
-      task_ids <- paste0("task_", sort(unique(profiles$task)))
-      task_rows <- r$data[r$data$item_id %in% task_ids, , drop = FALSE]
-      if (!nrow(task_rows)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Recorded conjoint responses are required to estimate AMCEs."
-        ))
-      }
-      failed <- task_rows$success %in% FALSE
-      if (all(failed)) {
-        return(list(
-          enabled = FALSE,
-          reason = paste(
-            "AMCEs cannot be estimated because every conjoint administration",
-            "failed."
-          )
-        ))
-      }
-      usable <- task_rows[!failed & !is.na(task_rows$response), , drop = FALSE]
-      if (!nrow(usable)) {
-        return(list(
-          enabled = FALSE,
-          reason = "Recorded conjoint choices are required to estimate AMCEs."
-        ))
-      }
-      if (length(unique(usable$persona_id)) < 2L) {
-        return(list(
-          enabled = FALSE,
-          reason = "Recorded choices from at least two personas are required."
-        ))
-      }
-      list(enabled = TRUE, reason = NULL)
-    })
-
 
     output$amce_action <- shiny::renderUI({
-      state <- amce_action_state()
-      .panel_gui_primary_action(
-        ns("calculate_amce"),
-        "Estimate conjoint AMCE",
-        state$enabled,
-        state$reason
-      )
+      r <- responses()
+      reason <- if (is.null(r$instrument$conjoint)) {
+        "Administer a conjoint instrument before estimating AMCEs."
+      } else {
+        tryCatch({
+          .conjoint_responses(r)
+          NULL
+        }, error = conditionMessage)
+      }
+      .panel_gui_primary_action(ns("calculate_amce"), "Estimate conjoint AMCE", reason)
     })
-
 
     shiny::observeEvent(input$calculate_amce, {
       analysis_error(NULL)
-      r <- active_responses()
+      r <- responses()
       if (is.null(r)) return()
       res <- LLMR.shiny::safe_llmr_call(
         conjoint_amce(r),
@@ -1632,24 +1142,25 @@ run_panel_studio <- function(...) {
         !is.null(responses()),
         "Administer the instrument to view responses and the report."
       ))
-      r <- active_responses()
-      runs <- if ("run" %in% names(r$data)) {
-        length(unique(r$data$run))
-      } else {
-        1L
-      }
+      r <- responses()
+      incomplete <- .panel_gui_incomplete_runs(r)
+      complete <- setdiff(unique(r$data[["run"]]), incomplete)
       shiny::tagList(
         shiny::uiOutput(ns("result_status")),
         shiny::tags$h5("Response shares"),
         DT::DTOutput(ns("response_shares_tbl")),
-        if (runs > 1L) shiny::tagList(
+        if (length(complete) > 1L || length(incomplete)) shiny::tagList(
           shiny::tags$h5("Consistency across runs"),
-          shiny::tags$p(
+          if (length(complete) > 1L) {
+            DT::DTOutput(ns("run_summary_tbl"))
+          } else {
+            shiny::tags$p("The comparison needs at least two complete runs.")
+          },
+          if (length(incomplete)) shiny::tags$p(
             class = "text-muted",
-            "The table and plot compare response shares from identical persona-item requests."
+            sprintf("The comparison excludes incomplete run %s.", paste(incomplete, collapse = ", "))
           ),
-          DT::DTOutput(ns("run_summary_tbl")),
-          shiny::uiOutput(ns("variation_ui"))
+          if (length(complete) > 1L) shiny::uiOutput(ns("variation_ui"))
         ),
         shiny::uiOutput(ns("timing_ui")),
         shiny::tags$h5("Bias audit"),
@@ -1673,32 +1184,41 @@ run_panel_studio <- function(...) {
           ),
           open = FALSE
         ),
-        shiny::downloadButton(ns("download_bundle"), "Download artifacts"),
+        shiny::downloadButton(ns("download_bundle"), "Download run files"),
         shiny::tags$p(class = "text-muted",
-          "A zip: responses.csv, report.txt, and benchmark.csv once a benchmark has been run.")
+          "The zip includes the result, settings, seeds and call log.",
+          "Run rebuild.R in the unzipped folder to recreate the tables offline.",
+          "Keep the files private because they contain persona text and answers.")
       )
     })
 
     output$result_status <- shiny::renderUI({
-      r <- active_responses()
+      r <- responses()
       shiny::req(r)
       data <- r$data
       n_runs <- if ("run" %in% names(data)) length(unique(data$run)) else 1L
-      failures <- sum(data$success %in% FALSE)
-      parse_failures <- sum(
-        is.na(data$response) & data$type != "open" &
-          !(data$success %in% FALSE)
-      )
-      benchmark_state <- if (is.null(r$benchmark)) {
-        "not benchmarked"
-      } else if (r$benchmark$items_covered < r$benchmark$items_total) {
-        "partially benchmarked"
-      } else {
-        "benchmarked"
-      }
+      details <- tables()$diagnostics
+      failures <- sum(details$execution_failures)
+      parse_failures <- sum(details$parse_failures)
+      benchmark_state <- tolower(details$benchmark_state[1])
       bslib::card(
-        class = if (failures || parse_failures) "border-warning" else "border-success",
+        class = if (failures || parse_failures || !identical(r$meta$status, "complete")) "border-warning" else "border-success",
         bslib::card_body(
+          if (identical(r$meta$mode, "demo") && !identical(shared$mode(), "demo")) {
+            LLMR.shiny::demo_banner_ui()
+          },
+          if (isTRUE(r$meta$status %in% c("stopped", "failed"))) {
+            shiny::tags$p(sprintf("Run %s. Kept %d of %d requests.",
+                                  r$meta$status, nrow(data), r$meta$planned_calls))
+          },
+          if (!identical(r$meta$mode, "demo")) {
+            details <- details[1, ]
+            shiny::tags$dl(
+              shiny::tags$dt("Served model"), shiny::tags$dd(details$served_model),
+              shiny::tags$dt("Settings not sent"), shiny::tags$dd(details$not_sent),
+              shiny::tags$dt("Replies read from the log"), shiny::tags$dd(details$reused_calls)
+            )
+          },
           shiny::tags$p(
             class = "mb-0",
             sprintf(
@@ -1714,30 +1234,16 @@ run_panel_studio <- function(...) {
     })
 
     output$response_shares_tbl <- DT::renderDT({
-      shiny::req(active_responses())
-      tab <- .panel_gui_response_shares(active_responses())
-      .panel_gui_datatable(
-        tab,
-        wide_column = "response",
-        identifier_columns = "item_id",
-        digits = 3L
-      )
+      .panel_gui_datatable(tables()$response_shares, wide_column = "response",
+                           identifier_columns = "item_id")
     })
-
     output$run_summary_tbl <- DT::renderDT({
-      shiny::req(active_responses())
-      tab <- .panel_gui_run_summary(active_responses())
-      .panel_gui_datatable(
-        tab,
-        wide_column = "response",
-        identifier_columns = "item_id",
-        digits = 3L
-      )
+      .panel_gui_datatable(tables()$run_summary, wide_column = "response",
+                           identifier_columns = "item_id")
     })
 
     output$variation_ui <- shiny::renderUI({
-      shares <- .panel_gui_run_shares(active_responses())
-      if (!nrow(shares) || length(unique(shares$run)) < 2L) return(NULL)
+      if (!nrow(tables()$run_summary)) return(NULL)
       if (!requireNamespace("ggplot2", quietly = TRUE)) {
         return(LLMR.shiny::install_guidance_ui(
           "ggplot2", "Response-share variation plot"
@@ -1748,7 +1254,7 @@ run_panel_studio <- function(...) {
 
     output$variation_plot <- shiny::renderPlot({
       shiny::req(requireNamespace("ggplot2", quietly = TRUE))
-      shares <- .panel_gui_run_shares(active_responses())
+      shares <- .panel_gui_run_shares(responses(), complete_only = TRUE)
       shiny::req(length(unique(shares$run)) > 1L)
       ggplot2::ggplot(
         shares,
@@ -1764,6 +1270,7 @@ run_panel_studio <- function(...) {
         ) +
         ggplot2::scale_y_continuous(limits = c(0, 1)) +
         ggplot2::labs(
+          caption = responses()$meta$demo_notice,
           x = "run", y = "share of valid responses", colour = "response"
         ) +
         ggplot2::theme_minimal(base_size = 12) +
@@ -1775,9 +1282,7 @@ run_panel_studio <- function(...) {
     })
 
     output$timing_ui <- shiny::renderUI({
-      timing <- .panel_gui_timing_summary(
-        active_responses(), run_elapsed()
-      )
+      timing <- tables()$timing
       if (is.null(timing)) return(NULL)
       shiny::tagList(
         shiny::tags$h5("Timing"),
@@ -1791,27 +1296,12 @@ run_panel_studio <- function(...) {
     })
 
     output$timing_tbl <- shiny::renderTable({
-      timing <- .panel_gui_timing_summary(
-        active_responses(), run_elapsed()
-      )
-      shiny::req(timing)
-      data.frame(
-        Metric = timing$metric,
-        Value = ifelse(
-          is.na(timing$count),
-          ifelse(
-            is.na(timing$seconds), "not recorded",
-            sprintf("%.2f seconds", timing$seconds)
-          ),
-          as.character(timing$count)
-        ),
-        check.names = FALSE
-      )
+      shiny::req(tables()$timing)
     }, striped = TRUE, bordered = TRUE, spacing = "s")
 
     output$timing_plot <- shiny::renderPlot({
       shiny::req(requireNamespace("ggplot2", quietly = TRUE))
-      usage <- active_responses()$usage
+      usage <- responses()$usage
       duration <- suppressWarnings(as.numeric(usage$duration))
       keep <- is.finite(duration) & duration >= 0
       timing <- data.frame(
@@ -1825,6 +1315,7 @@ run_panel_studio <- function(...) {
       ) +
         ggplot2::geom_point(size = 2.2) +
         ggplot2::labs(
+          caption = responses()$meta$demo_notice,
           x = "recorded call", y = "seconds", colour = "run"
         ) +
         ggplot2::theme_minimal(base_size = 12) +
@@ -1835,68 +1326,34 @@ run_panel_studio <- function(...) {
     })
 
     output$bias_tbl <- DT::renderDT({
-      shiny::req(active_responses())
-      tab <- panel_bias_audit(active_responses())
-      .panel_gui_datatable(
-        tab,
-        identifier_columns = "item_id",
-        digits = 3L
-      )
+      .panel_gui_datatable(tables()$bias, identifier_columns = "item_id")
     })
-
     output$diagnostics_tbl <- DT::renderDT({
-      shiny::req(active_responses())
-      tab <- LLMR.shiny::diagnostics_table(active_responses())
-      text_columns <- intersect(
-        c("message", "detail", "diagnostic", "value"), names(tab)
-      )
-      .panel_gui_datatable(
-        tab,
-        wide_column = if (length(text_columns)) text_columns[[1]] else NULL,
-        wrap_columns = text_columns,
-        identifier_columns = intersect(
-          c("request_id", "response_id", "persona_id", "item_id"), names(tab)
-        ),
-        digits = 3L
-      )
+      .panel_gui_datatable(tables()$diagnostics, identifier_columns = "item_id")
     })
 
     output$analysis_controls <- shiny::renderUI({
-      r <- active_responses()
-      shiny::req(r)
-      if (!is.null(r$instrument$conjoint)) {
-        return(shiny::tagList(
-          shiny::tags$h5("Conjoint AMCE"),
-          shiny::tags$p(
-            class = "text-muted",
-            "Estimate average marginal component effects from the recorded profile assignments."
-          ),
-          shiny::uiOutput(ns("amce_action")),
-          DT::DTOutput(ns("amce_tbl"))
-        ))
+      r <- shiny::req(responses())
+      if (is.null(r$instrument$conjoint)) {
+        return(shiny::tags$p(class = "text-muted",
+          "Response and order diagnostics for this administration appear above."))
       }
       shiny::tagList(
-        shiny::tags$p(
-          class = "text-muted",
-          "Response and order diagnostics for this administration appear above."
-        )
+        shiny::tags$h5("Conjoint AMCE"),
+        shiny::tags$p(class = "text-muted",
+          "Estimate average marginal component effects from the recorded profile assignments."),
+        shiny::uiOutput(ns("amce_action")),
+        DT::DTOutput(ns("amce_tbl"))
       )
     })
 
-
     output$amce_tbl <- DT::renderDT({
-      shiny::req(amce_result())
-      tab <- as.data.frame(amce_result())
-      .panel_gui_datatable(
-        tab,
-        wide_column = "level",
-        wrap_columns = "attribute",
-        digits = 3L
-      )
+      .panel_gui_datatable(shiny::req(tables()$amce), wide_column = "level",
+                           wrap_columns = "attribute")
     })
 
     output$benchmark_results <- shiny::renderUI({
-      if (is.null(benchmark_result())) return(NULL)
+      if (is.null(responses()$benchmark)) return(NULL)
       shiny::tagList(
         shiny::tags$h5("Benchmark comparison"),
         DT::DTOutput(ns("benchmark_tbl")),
@@ -1911,38 +1368,31 @@ run_panel_studio <- function(...) {
     })
 
     output$benchmark_tbl <- DT::renderDT({
-      shiny::req(benchmark_result())
-      tab <- as.data.frame(benchmark_result()$benchmark$table)
-      .panel_gui_datatable(
-        tab,
-        wide_column = "response",
-        identifier_columns = "item_id",
-        digits = 3L
-      )
+      .panel_gui_datatable(shiny::req(tables()$benchmark), wide_column = "response",
+                           identifier_columns = "item_id")
     })
 
     output$benchmark_plot <- shiny::renderPlot({
       shiny::req(
-        benchmark_result(),
+        responses()$benchmark,
         requireNamespace("ggplot2", quietly = TRUE)
       )
-      plot(benchmark_result())
+      plot(responses())
     })
 
     output$download_bundle <- shiny::downloadHandler(
       filename = function() paste0("llmrpanel_artifacts_", Sys.Date(), ".zip"),
       content = function(file) {
         .panel_gui_bundle_artifacts(
-          active_responses(), file, demo = isTRUE(run_is_demo())
+          shiny::req(responses()), file, run_log(), amce = !is.null(amce_result())
         )
       }
     )
 
     output$responses_tbl <- DT::renderDT({
       shiny::req(responses())
-      tab <- tibble::as_tibble(responses())
       .panel_gui_datatable(
-        tab,
+        tables()$responses,
         wide_column = "response_text",
         wrap_columns = c(
           "response", "error_message", "option_order", "profiles"
@@ -1951,17 +1401,13 @@ run_panel_studio <- function(...) {
           "run", "persona_id", "item_id", "response_id"
         ),
         hide_identifiers = TRUE,
-        page_length = 5L,
-        digits = 3L
+        page_length = 5L
       )
     })
 
     output$report <- shiny::renderText({
-      shiny::req(active_responses())
-      LLMR.shiny::report_text(active_responses())
+      shiny::req(responses())
+      LLMR.shiny::report_text(responses())
     })
   })
 }
-
-# %||% is in rlang (already imported by the package); make it available here.
-`%||%` <- rlang::`%||%`

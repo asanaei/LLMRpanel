@@ -10,134 +10,117 @@ panel_from_personas(
   rows = NULL,
   weights = NULL,
   questions = NULL,
-  na_strings = NULL
+  na_strings = NULL,
+  columns = NULL
 )
 }
 \arguments{
-\item{data}{A persona data frame, such as \link{anes_2024_personas}. Those 100
-rows are diversity-selected United States respondents and carry no survey
-weights, so they stand for no population.}
+\item{data}{A data frame with one row per person, such as \link{anes_2024_personas}.}
 
-\item{n}{Optional panel size. With \code{NULL}, every selected row is used; with a
-number, rows are sampled (without replacement when \code{n} does not exceed the
-pool, otherwise with replacement).}
+\item{n}{Use \code{NULL} to keep the selected rows in order. With a positive whole
+number, the function draws that many rows without replacement up to the
+pool size. Above that size, it draws with replacement and warns.}
 
-\item{rows}{Optional row selector: a numeric vector of whole-number row
-positions, a logical vector with one entry per row, or a predicate
-\verb{function(df)} returning such a logical vector. Applied before sampling.
-Character and factor selectors are refused, since a factor's codes are
-not row positions.}
+\item{rows}{Select the pool before sampling. Supply whole row numbers,
+a logical vector with one entry per row, or a function that takes
+\code{data} and returns such a vector. The function warns and skips
+missing logical values. Factors and character vectors cause an error.}
 
-\item{weights}{Optional survey weights for the draw: a column name in \code{data},
-or a numeric vector aligned to the selected rows. Used only when \code{n} is
-given. \code{NULL} (default) draws uniformly. A weight column is never
-rendered into the persona text.}
+\item{weights}{Supply a column name or a numeric vector aligned with
+the selected rows. Weights must be finite and nonnegative with a
+positive sum. \code{NULL} gives equal chances. Each draw uses weights in
+proportion to their values among the rows available for that draw. Without
+replacement, inclusion probabilities need not be proportional to
+weights. At least \code{n} rows must then have positive weight.
+The function warns when you supply weights and \code{n} equals the pool
+size because the weights can affect only the order. It also warns
+when you supply weights with \code{n = NULL} because it skips sampling.}
 
-\item{questions}{Optional named character vector of question texts keyed
-by column name, as in
+\item{questions}{Optional named character vector of question texts, with
+column names as names, as in
 \code{c(services = "Should the government provide fewer or more services?")}.
-It takes precedence over the question in the frame's dictionary. Names
-that are not columns of \code{data} draw a warning.}
+These texts take precedence over questions in the frame's dictionary.
+The function warns about names that are not columns of \code{data}.}
 
-\item{na_strings}{Regular expressions, matched ignoring case against each
-value and value label, that mark it as missing. \code{NULL} (the default) uses
-the patterns of FocusGroup's \code{fg_default_na_strings()}, which match the
-missing-data labels of the ANES and similar releases: "Inapplicable",
-"Refused", "Don't know", "Not asked", "DK/RF", "No post-election
-interview", "Insufficient partial, interview deleted", "RESTRICTED",
-"Error", "Technical error", "Not reported", and the like. \code{character(0)}
-treats no label as missing. Answers that use such words ("2. Refused to
-take sides", "I keep missing the bus") are kept.}
+\item{na_strings}{Regular expressions for missing values. Matching
+ignores case. The defaults include "Refused", "Don't know" and
+"Not asked". Supply your own patterns to replace the defaults or
+\code{character(0)} to turn off pattern matching.}
+
+\item{columns}{Character vector of fields to render. \code{NULL} uses all
+eligible fields, including survey answers. Select demographic fields
+alone to withhold prior answers. Row selection and sampling use the
+full frame.}
 }
 \value{
-A \code{silicon_panel}: a tibble with \code{persona_id}, the demographic
-columns as the persona text gives them (\code{NA} where a value is left out),
-and \code{persona}, with the attributes \code{margins}, \code{source}, and \code{source_rows}.
+A \code{silicon_panel} tibble with \code{persona_id}, the demographic
+columns as they appear in the persona text (\code{NA} where a value is left
+out), and \code{persona}. The attributes \code{margins}, \code{source} and \code{source_rows}
+describe the panel. \code{design} retains the sampling and rendering settings.
 }
 \description{
-Turns rows of a persona data frame (one respondent per row, demographics plus
-survey or attitude answers) into a \code{silicon_panel} whose personas can be
-administered survey items. It is built for frames following the LLMR persona
-contract, such as the bundled \link{anes_2024_personas}: the demographic fields
-are those that \code{\link[LLMR:llm_persona_demographic_fields]{LLMR::llm_persona_demographic_fields()}} names, every other
-column is a stated answer, answers are shown under their question wording
-when the frame carries a dictionary or \code{questions} gives one, and each
-persona is rendered as a person to answer in character ("You are this
-person: ... On a questionnaire you gave these answers: ...").
+Each row supplies one person's background and past survey answers.
+\code{\link[LLMR:llm_persona_demographic_fields]{LLMR::llm_persona_demographic_fields()}} identifies background fields.
+The remaining eligible columns supply answers unless the frame's
+\code{answer_fields} attribute limits them. The model sees each answer with
+the label in the dictionary's \code{question} column or the text you supply
+in \code{questions}. If a label is missing, the function warns and uses the
+column name.
 }
 \details{
-Unlike \code{\link[=panel_from_margins]{panel_from_margins()}} and \code{\link[=panel_from_data]{panel_from_data()}}, this constructor keeps
-each selected respondent's answers together. The \code{margins} attribute contains
-the demographic distribution of the selected rows, and the \code{source_rows}
-attribute gives, for each persona in \code{persona_id} order, the row of \code{data}
-it was drawn from. A persona can therefore be traced to its source record
-with \code{attr(panel, "source_rows")[panel$persona_id]}, which still holds after
-the panel's rows are subset.
-
-For a reproducible draw, set a seed before calling (the function never sets
-one itself).
+The \code{margins} attribute gives demographic proportions among the drawn
+personas. The constructor numbers personas from 1 in draw order.
+If you keep those \code{persona_id} values when you subset the panel, use
+\code{attr(panel, "source_rows")[panel$persona_id]} to find the source row
+for each remaining persona.
+The result of \code{\link[=panel_administer]{panel_administer()}} records source rows in panel order
+in \code{meta$source_rows}. Set a seed before sampling to repeat the draw.
 }
 \section{Rendering of values}{
 
-Each value of a rendered field is written as text by these rules.
 \itemize{
-\item A labeled column, such as \code{haven::read_dta()} and \code{haven::read_sav()}
-return, is decoded from its \code{labels} attribute; haven itself is not
-needed. A labeled code is shown as its label without the code prefix
-("1. Male" becomes "Male"). A code without a label on a scale labeled only
-at its ends is shown with the scale, as in "5 on a scale from 1 (Fewer
-services) to 7 (More services)"; on a scale centered on zero the ends are
-the labeled codes -m and m, even when its midpoint is labeled too. A
-negative code without a label is left out as missing, with a warning. Any other code without a label is shown
-as the code, with a warning, unless the column labels at most one
-nonnegative code or only top and bottom codes ("80. Age 80 or older"), in
-which case the column holds numbers and the value is shown as one.
-Values that an SPSS file declares missing (\code{na_values}, \code{na_range}) are
-left out.
-\item A factor's levels are its labels. Levels as \code{haven::as_factor()} writes
-them ("1. Fewer services", "[1] 1. Fewer services", and bare numbers
-for unlabeled codes) are decoded by the rules above; a level without a
-code prefix ("Refused" from a file whose labels carry none) counts as a
-label whose code is unknown. A character column that mixes coded labels
-with bare numbers, as \code{as.character(haven::as_factor())} writes it, is
-decoded the same way. Code prefixes are removed from factor levels and
-from character values.
-\item \code{NA}, empty values, and missing-data labels are left out. A value or a
-value label is one when it matches \code{na_strings} and either carries a
-missing-data code (negative, or 90 and above: "-9 Refused", "998. Don't
-know") or says nothing but the matched wording once codes, interviewer
-markers, and asides in parentheses are set aside ("Refused to answer",
-"Don't know (VOL)"),
-as FocusGroup decides, so a free-text answer such as "I refused to answer
-the door" is kept. A value with a
-negative code prefix that does not match \code{na_strings} is shown, with a
-warning, since many releases use negative codes for missing data; the
-labels of negative codes on a scale centered on zero ("-3. Far left"
-beside "3. Far right") draw none.
-\item Numbers are written in full: 100000, not 1e+05.
-\item A label exactly 80 characters long draws a warning. Stata files cut value
-labels at 80 characters, and the ANES 2024 release has labels cut there.
-\item Identifier columns (named, ignoring case, \code{id}, \code{caseid}, \code{case_id},
-\code{respondent_id}, \code{respid}, \code{resp_id}, \code{persona_id}, \code{uid}, \code{record_id},
-or \code{row_id}, or with a variable label that calls them a case or
-respondent ID, as the ANES label of V240001 does), the column named by
-\code{weights}, a column named \code{persona}, and \code{ideology_score} are never
-rendered.
+\item The package reads value labels from the \code{labels} attribute, including
+those from \code{haven::read_dta()} and \code{haven::read_sav()}. It removes
+code prefixes such as "1. " from "1. Male" and reads coded factor
+levels and text such as "[1] 1. Male".
+\item On a scale with labeled endpoints, an unlabeled value can appear as
+"5 on a scale from 1 (Fewer services) to 7 (More services)".
+A scale centered on zero can also have a labeled midpoint.
+Outside a recognized scale, an unlabeled negative code in a labeled
+numeric column triggers a warning and counts as missing. Other
+unlabeled codes appear as numbers. The package warns about them
+unless the column has at most one nonnegative substantive label or
+only labels for bounds such as "Age 80 or older".
+\item The package omits missing values and blank text. It respects SPSS
+\code{na_values} and \code{na_range} on labeled columns. A label matching
+\code{na_strings} counts as missing if its code is negative or at least
+90, or if only filler words and annotations remain after the match.
+For example, "Refused to answer" drops out and "I refused to answer
+the door" stays. The package reports omissions by field and lists
+up to eight fields per message.
+\item Check warnings about negative labels outside centered scales and
+labels exactly 80 characters long. A negative code may indicate
+missing data, and a Stata label may have been cut short.
+\item The model never sees \code{persona}, \code{ideology_score}, a column named by
+\code{weights}, or recognized identifiers. These include columns labeled
+as case or respondent IDs and columns with any of these names,
+regardless of letter case.
+\code{id}, \code{caseid}, \code{case_id}, \code{respondent_id}, \code{respid}, \code{resp_id},
+\code{persona_id}, \code{uid}, \code{record_id}, \code{row_id}, \code{responseid}, \code{response_id},
+\code{participant_id}, \code{participantid}, \code{subject_id}, \code{subjectid}, \code{user_id},
+\code{userid}, \code{prolific_pid}, \code{workerid}, \code{worker_id}, \code{caseno} and \code{qkey}.
+Use \code{columns} to leave out other identifiers or analysis variables.
 }
-
-The values left out as missing are reported in one message per call,
-naming each field and the number of personas whose text omits it. A stated
-answer shown under its column name, for want of a question wording, draws a
-warning.
 }
 
 \examples{
 set.seed(110)
-panel <- panel_from_personas(anes_2024_personas, n = 8)
+people <- LLMRpanel::anes_2024_personas
+panel <- panel_from_personas(people, n = 8,
+                             columns = attr(people, "demographic_fields"))
 panel
 
-# A labeled column, as haven::read_dta() returns it, is decoded from its
-# labels: the unlabeled 5 is placed on its scale and -9 is left out.
+# The text places 5 on the scale and leaves out -9.
 survey <- data.frame(age = c("18-29", "65 or older", "30-49"))
 survey$services <- structure(c(1, 5, -9), labels = c(
   "1. Government should provide many fewer services" = 1,

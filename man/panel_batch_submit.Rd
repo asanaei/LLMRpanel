@@ -19,11 +19,11 @@ panel_batch_submit(
 
 \item{instrument}{A \code{\link[=panel_instrument]{panel_instrument()}}.}
 
-\item{config}{An \code{LLMR::llm_config()} for a generative model on a provider with
-a supported batch API (OpenAI, Groq, Anthropic, Gemini).}
+\item{config}{An \code{LLMR::llm_config()} for a generative model that
+\code{\link[LLMR:llm_batch_submit]{LLMR::llm_batch_submit()}} supports.}
 
-\item{state_path}{Optional path; when given the job is also saved there as RDS
-so it can be fetched from another session.}
+\item{state_path}{Optional path for the job's RDS file. The function checks
+before submission that it can write the file in an existing directory.}
 
 \item{max_calls}{Integer. If the run would make more than this many calls, it
 stops unless \code{confirm = TRUE}. Default 5000.}
@@ -40,10 +40,9 @@ a job handle. Use \code{\link[=panel_batch_status]{panel_batch_status()}} to ins
 determine prices and completion times.
 }
 \details{
-All personas are administered under one \code{config} (one model). The handle
-carries the survey prompts and rendered persona text. When \code{state_path} is
-supplied, the API key must be referenced through an environment variable so
-its value is not written to the saved state.
+One configuration applies to the whole batch. Keep the saved job
+private because it contains the questions and persona text. To save
+a job, use \code{\link[LLMR:llm_api_key_env]{LLMR::llm_api_key_env()}} without a fallback value.
 }
 \examples{
 # Three personas and one item make a batch of three requests.

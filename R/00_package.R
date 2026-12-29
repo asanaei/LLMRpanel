@@ -1,12 +1,15 @@
-# 00_package.R ----------------------------------------------------------------
-
 #' Survey and experiment design with language model persona panels
 #'
-#' LLMRpanel administers survey and experimental instruments to panels of
-#' language model personas. [panel_from_margins()] draws attributes from
-#' supplied margins. [panel_from_data()] samples microdata rows, and
-#' [panel_from_personas()] uses a prepared persona data frame, such as the
-#' bundled [anes_2024_personas].
+#' Use a simulated panel to pilot question wording or check whether the
+#' model's answer depends on which option appears first. The answers
+#' describe the model under the personas you supply. They cannot estimate
+#' public opinion. Agreement with human answers on one item does not
+#' establish agreement on others.
+#'
+#' [panel_from_margins()] draws attributes independently.
+#' [panel_from_data()] samples whole rows with replacement.
+#' [panel_from_personas()] lets you select respondents and decide which
+#' past answers to show. See [anes_2024_personas] for sample records.
 #'
 #' [panel_instrument()] combines survey items into an instrument.
 #' [conjoint_design()] and [conjoint_instrument()] create forced-choice
@@ -31,44 +34,38 @@
 #' Shared generic methods
 #'
 #' LLMRpanel provides `LLMR::diagnostics()`, `LLMR::report()`, and `plot()`
-#' methods for `panel_responses` objects. It provides `tibble::as_tibble()`
-#' methods for `panel_responses` and `silicon_panel` objects.
+#' methods for `panel_responses` objects, and `tibble::as_tibble()` methods
+#' for `panel_responses` and `silicon_panel` objects.
 #'
 #' @return `diagnostics()` returns the [panel_bias_audit()] tibble, one row per
-#'   item, with four columns that repeat on every row: `benchmark_state`
-#'   (`"NOT BENCHMARKED"`, `"PARTIALLY BENCHMARKED"`, or `"BENCHMARKED"`),
-#'   `items_covered` and `items_total`, the numbers of closed items covered by
-#'   the benchmark and administered, and `mean_abs_dev`, the benchmark's mean
-#'   absolute deviation, or `NA` when there is no benchmark.
+#'   item in each run. Four columns repeat on every row. `benchmark_state`
+#'   gives `"NOT BENCHMARKED"`, `"PARTIALLY BENCHMARKED"`, or `"BENCHMARKED"`.
+#'   `items_covered` counts closed items covered by the benchmark, and
+#'   `items_total` counts closed items administered. `mean_abs_dev` gives the
+#'   benchmark's mean absolute deviation, or `NA` when there is no benchmark.
 #'
-#'   `report()` returns a `panel_report` object: a character vector that
+#'   `report()` returns a `panel_report` character vector that
 #'   prints one line per element. The lines give the benchmark state, the
-#'   panel's source and demographic fields, the response and failure counts,
-#'   and each item's first-option sensitivity.
+#'   panel's source and fields shown to the model, and the response and failure
+#'   counts. They name the models that answered and the settings LLMR left
+#'   out when those details are available. They also summarize each item's
+#'   test from [panel_bias_audit()].
 #'
-#'   `as_tibble()` returns a tibble. For `panel_responses` it is the `data`
-#'   field, one row per persona-item pair. For a `silicon_panel` it is the
-#'   persona table without the `silicon_panel` class and without the
-#'   `margins`, `source`, and `source_rows` attributes.
+#'   `as_tibble()` returns a tibble. For `panel_responses`, it is the `data`
+#'   field, with one row per persona-item pair. For a `silicon_panel`, it is
+#'   the persona table without the `silicon_panel` class or the `margins`,
+#'   `source`, `source_rows`, and `design` attributes.
 #'
 #' @name panel_generics
 #' @aliases diagnostics.panel_responses report.panel_responses
-#'   as_tibble.silicon_panel as_tibble.panel_responses
+#' @aliases as_tibble.silicon_panel as_tibble.panel_responses
 NULL
 
 utils::globalVariables(c("item_id", "response", "share", "share_human",
                          "share_silicon", "response_key", "series", "run",
                          "call", "duration"))
 
-# A NULL binding for base::requireNamespace so the test suite can substitute it
-# (testthat's documented route for mocking base functions: the namespace is
-# locked under R CMD check, so the binding must exist beforehand). At run time
-# R's function-call lookup skips the NULL and finds the base function.
-requireNamespace <- NULL
-
-# Internal: literal placeholder substitution ({var} -> value), brace-safe and
-# single-pass, so a substituted value that itself contains "{something}" is
-# never re-substituted.
+# Braces inside an inserted value stay literal.
 .fill <- function(template, values) {
   hits <- gregexpr("\\{[^{}]+\\}", template)
   tags <- regmatches(template, hits)[[1]]
@@ -82,11 +79,8 @@ requireNamespace <- NULL
   template
 }
 
-# Internal: normalize a reply to one of the offered options. The first pass
-# matches the trimmed reply exactly, then case-insensitively. A second pass
-# strips surrounding quotation marks and trailing sentence punctuation
-# ("Agree.", '"agree"') and retries; it never runs when the first pass
-# succeeds, so options that themselves carry punctuation still match verbatim.
+# Try the reply as written before stripping punctuation so labels such as
+# "None." can match verbatim.
 .match_option <- function(x, options) {
   x <- trimws(as.character(x))
   if (x %in% options) return(x)

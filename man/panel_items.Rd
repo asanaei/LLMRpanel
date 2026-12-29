@@ -18,30 +18,28 @@ item_choice(id, text, options)
 item_open(id, text)
 }
 \arguments{
-\item{id}{Item identifier: one nonempty string, unique within an
-instrument.}
+\item{id}{A nonempty string unique within the instrument.}
 
-\item{text}{The question text: one nonempty string.}
+\item{text}{A nonempty string giving the question.}
 
-\item{scale}{For \code{\link[=item_likert]{item_likert()}}: two or more response labels from low to
-high.}
+\item{scale}{Two or more response labels in scoring order.}
 
-\item{options}{For \code{\link[=item_choice]{item_choice()}}: two or more choice labels.}
+\item{options}{Two or more choice labels.}
 }
 \value{
 An object of class \code{panel_item}.
 }
 \description{
-Three item types cover most quantitative instruments: a Likert item (an
-agree-disagree battery row), a forced choice, and an open item (free
-text, returned verbatim). Likert responses also get a numeric \code{score}
-(position on the scale as given, 1-based).
+\code{\link[=item_choice]{item_choice()}} offers a set of labels. \code{\link[=item_likert]{item_likert()}} scores the
+supplied scale in order, starting at 1. \code{\link[=item_open]{item_open()}} accepts free text.
+\code{\link[=panel_administer]{panel_administer()}} trims open answers and records blank ones as \code{NA}.
 }
 \details{
-Replies are matched to the labels after trimming surrounding spaces and,
-failing an exact match, without regard to case. Labels must therefore
-differ by more than case or surrounding spaces; labels that do not, and
-missing or empty labels, are refused when the item is built.
+For closed items, the package trims the reply and checks for an exact
+match, first with case and then ignoring case. If neither works, it
+removes surrounding quotes and trailing periods, commas or exclamation
+marks and tries again. Use nonempty labels without surrounding spaces.
+Labels that differ only in case or surrounding spaces cause an error.
 }
 \examples{
 item_likert("wk4", "A four-day work week would benefit society.")

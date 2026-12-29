@@ -7,20 +7,20 @@
 \method{plot}{panel_responses}(x, ...)
 }
 \arguments{
-\item{x}{A \code{\link[=panel_administer]{panel_administer()}} result that \code{\link[=panel_benchmark]{panel_benchmark()}} has been run
-on (the comparison is stored in \code{x$benchmark}).}
+\item{x}{A \code{\link[=panel_administer]{panel_administer()}} result with a comparison from
+\code{\link[=panel_benchmark]{panel_benchmark()}}, stored in \code{x$benchmark}.}
 
-\item{...}{Ignored; reserved for generic dispatch.}
+\item{...}{The method ignores extra arguments.}
 }
 \value{
 A ggplot object.
 }
 \description{
-Plots the comparison recorded by \code{\link[=panel_benchmark]{panel_benchmark()}}. Each covered response
-level has one point for the panel share and one for the benchmark share,
-joined by a segment. Response levels follow the instrument's option order,
-and items appear in separate panels. The method requires a benchmark
-record.
+Plots the comparison recorded by \code{\link[=panel_benchmark]{panel_benchmark()}}. The plot shows
+the benchmark share for each covered option. It adds a panel point and
+a line between the two shares when the panel share is available.
+Response levels follow the instrument's option order, and items appear
+in separate panels.
 }
 \examples{
 if (requireNamespace("ggplot2", quietly = TRUE)) {

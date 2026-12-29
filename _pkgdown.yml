@@ -19,10 +19,10 @@ reference:
   contents:
   - panel_items
   - panel_instrument
-- title: Administer and randomize
+- title: Run a survey
   contents:
   - panel_administer
-- title: Compare with human benchmarks and audit order effects
+- title: Compare shares and check option order
   contents:
   - panel_benchmark
   - plot.panel_responses
@@ -41,7 +41,7 @@ reference:
   - panel_batch_status
   - panel_batch_fetch
   - panel_usage
-- title: Diagnostics and reports
+- title: Diagnostics, reports and tibble conversion
   contents:
   - panel_generics
 - title: Package

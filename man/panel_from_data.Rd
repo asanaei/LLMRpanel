@@ -14,55 +14,46 @@ panel_from_data(
 )
 }
 \arguments{
-\item{data}{A data frame, one row per source case.}
+\item{data}{A data frame with one row per source case.}
 
-\item{n}{Panel size.}
+\item{n}{Panel size. Supply a positive whole number.}
 
-\item{persona_template}{Text with \code{{attribute}} placeholders rendered
-per persona. \code{NULL} builds a plain "attribute: value" persona. A
-placeholder whose value is left out as missing is filled with nothing,
-and a placeholder may not name an identifier or the \code{weights} column.}
+\item{persona_template}{Text with \code{{attribute}} placeholders named for
+columns in \code{columns}. Missing values leave blanks and trigger a warning.
+Unknown names stay in braces and trigger a warning. The function rejects
+placeholders for recognized identifiers, \code{ideology_score} and the named
+weight column. With \code{NULL}, plain data frames give "attribute: value"
+pairs. A frame from \code{\link[=as_persona_frame]{as_persona_frame()}} separates background from answers.}
 
 \item{columns}{Attribute columns to keep. Defaults to every column
-except the \code{weights} column when one is given. Identifier columns are
-kept in the panel but never rendered into the persona text.}
+except the \code{weights} column when one is given. The panel keeps identifier
+columns but omits them from the persona text.}
 
 \item{weights}{Optional name of a single column of nonnegative sampling
-weights (rows are drawn with probability proportional to it). The column
-is never rendered into the persona text.}
+weights. Rows are drawn with probability proportional to their weights.
+The weight column is omitted from the persona text.}
 
-\item{na_strings}{Regular expressions, matched ignoring case against each
-value and value label, that mark it as missing. \code{NULL} (the default) uses
-the patterns of FocusGroup's \code{fg_default_na_strings()}, which match the
-missing-data labels of the ANES and similar releases: "Inapplicable",
-"Refused", "Don't know", "Not asked", "DK/RF", "No post-election
-interview", "Insufficient partial, interview deleted", "RESTRICTED",
-"Error", "Technical error", "Not reported", and the like. \code{character(0)}
-treats no label as missing. Answers that use such words ("2. Refused to
-take sides", "I keep missing the bus") are kept.}
+\item{na_strings}{Regular expressions for missing values. Matching
+ignores case. The defaults include "Refused", "Don't know" and
+"Not asked". Supply your own patterns to replace the defaults or
+\code{character(0)} to turn off pattern matching.}
 }
 \value{
-A \code{silicon_panel}: a tibble with \code{persona_id}, the selected
-attribute columns, and \code{persona}. Its \code{source_rows} attribute gives, for
-each persona in \code{persona_id} order, the row of \code{data} it was drawn from.
+A \code{silicon_panel} tibble with \code{persona_id}, the selected
+attribute columns, and \code{persona}. Its \code{source_rows} attribute gives the
+source row in \code{data} for each persona in \code{persona_id} order.
+The \code{design} attribute retains the sampling and rendering settings.
 }
 \description{
-Samples rows from a data frame with replacement, which preserves the
-joint distribution of the selected attributes, and renders each sampled
-row as a persona. This is the joint-distribution counterpart of
-\code{\link[=panel_from_margins]{panel_from_margins()}}, which samples attributes independently. The
-margins the report cites are computed from the source data, one
-\code{prop.table(table())} per selected column over its values as the personas
-state them, so a missing-data label is not a category.
+The function samples whole rows with replacement. Each persona keeps
+the combination of values in one row. Set a seed to repeat the draw.
 }
 \details{
-Without a template, a plain data frame renders as "attribute: value" pairs,
-and a \code{persona_frame} (see \code{\link[=as_persona_frame]{as_persona_frame()}}) renders as background and
-stated answers, as \code{\link[=panel_from_personas]{panel_from_personas()}} does. Values are written as
-text by the rules under "Rendering of values" in \code{\link[=panel_from_personas]{panel_from_personas()}}.
-
-For a reproducible panel, set a seed before calling (the function never
-sets one itself).
+The panel's \code{margins} attribute gives proportions in the source data
+for each selected column. The proportions exclude missing values and use
+sampling weights when supplied. \code{\link[LLMR:report]{LLMR::report()}} names the source and the
+fields shown. See \code{\link[=panel_from_personas]{panel_from_personas()}} for how the package converts
+values to text.
 }
 \examples{
 set.seed(110)

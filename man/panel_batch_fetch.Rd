@@ -7,20 +7,24 @@
 panel_batch_fetch(job)
 }
 \arguments{
-\item{job}{A \code{\link[=panel_batch_submit]{panel_batch_submit()}} handle (or a \code{state_path} to one).}
+\item{job}{A \code{\link[=panel_batch_submit]{panel_batch_submit()}} job or its saved \code{state_path}.}
 }
 \value{
 A \code{panel_responses} object.
 }
 \description{
-Retrieves the batch results and parses them into a \code{panel_responses},
-identical in shape to a synchronous \code{\link[=panel_administer]{panel_administer()}} run. Responses are
-joined to the grid by request id, so the order the provider returns them in
-does not matter.
+The function fetches batch results and returns a \code{panel_responses}
+object as described in \code{\link[=panel_administer]{panel_administer()}}. It matches replies by
+request ID and returns them in submission order. Each omitted request
+has \code{success = FALSE} and an explanation in \code{error_message}.
+\code{meta$omitted} counts these requests.
+}
+\details{
+\code{meta$served_models} gives the model IDs that LLMR recorded in
+submission order. An unknown model has value \code{NA}.
 }
 \examples{
-# Fetching reads the job saved at submission, once the provider reports it
-# complete; the result has the same shape as a synchronous run.
+# Fetch the answers after the provider reports completion.
 state <- file.path(tempdir(), "panel_job.rds")
 \donttest{
 if (file.exists(state)) {

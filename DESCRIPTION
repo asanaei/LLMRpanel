@@ -1,7 +1,7 @@
 Type: Package
 Package: LLMRpanel
 Title: Benchmarked Silicon Samples for Survey and Experiment Design
-Version: 0.6.3
+Version: 0.7.0
 Authors@R:
     person("Ali", "Sanaei", , "sanaei@uchicago.edu", role = c("aut", "cre", "cph"))
 Description: Administers survey and experimental instruments to panels of
@@ -16,11 +16,10 @@ License: MIT + file LICENSE
 Encoding: UTF-8
 LazyData: true
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.3
 Depends:
     R (>= 4.2)
 Imports:
-    LLMR (>= 0.8.9),
+    LLMR (>= 0.10.0),
     tibble,
     rlang,
     cli,
@@ -34,8 +33,9 @@ Suggests:
     shiny,
     bslib,
     DT,
-    LLMR.shiny (>= 0.1.2)
+    LLMR.shiny (>= 0.2.0)
 Config/testthat/edition: 3
 VignetteBuilder: knitr
 URL: https://github.com/asanaei/LLMRpanel, https://asanaei.github.io/LLMRpanel/
 BugReports: https://github.com/asanaei/LLMRpanel/issues
+Config/roxygen2/version: 8.1.1

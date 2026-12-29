@@ -9,24 +9,26 @@
 \title{Shared generic methods}
 \value{
 \code{diagnostics()} returns the \code{\link[=panel_bias_audit]{panel_bias_audit()}} tibble, one row per
-item, with four columns that repeat on every row: \code{benchmark_state}
-(\code{"NOT BENCHMARKED"}, \code{"PARTIALLY BENCHMARKED"}, or \code{"BENCHMARKED"}),
-\code{items_covered} and \code{items_total}, the numbers of closed items covered by
-the benchmark and administered, and \code{mean_abs_dev}, the benchmark's mean
-absolute deviation, or \code{NA} when there is no benchmark.
+item in each run. Four columns repeat on every row. \code{benchmark_state}
+gives \code{"NOT BENCHMARKED"}, \code{"PARTIALLY BENCHMARKED"}, or \code{"BENCHMARKED"}.
+\code{items_covered} counts closed items covered by the benchmark, and
+\code{items_total} counts closed items administered. \code{mean_abs_dev} gives the
+benchmark's mean absolute deviation, or \code{NA} when there is no benchmark.
 
-\code{report()} returns a \code{panel_report} object: a character vector that
+\code{report()} returns a \code{panel_report} character vector that
 prints one line per element. The lines give the benchmark state, the
-panel's source and demographic fields, the response and failure counts,
-and each item's first-option sensitivity.
+panel's source and fields shown to the model, and the response and failure
+counts. They name the models that answered and the settings LLMR left
+out when those details are available. They also summarize each item's
+test from \code{\link[=panel_bias_audit]{panel_bias_audit()}}.
 
-\code{as_tibble()} returns a tibble. For \code{panel_responses} it is the \code{data}
-field, one row per persona-item pair. For a \code{silicon_panel} it is the
-persona table without the \code{silicon_panel} class and without the
-\code{margins}, \code{source}, and \code{source_rows} attributes.
+\code{as_tibble()} returns a tibble. For \code{panel_responses}, it is the \code{data}
+field, with one row per persona-item pair. For a \code{silicon_panel}, it is
+the persona table without the \code{silicon_panel} class or the \code{margins},
+\code{source}, \code{source_rows}, and \code{design} attributes.
 }
 \description{
 LLMRpanel provides \code{LLMR::diagnostics()}, \code{LLMR::report()}, and \code{plot()}
-methods for \code{panel_responses} objects. It provides \code{tibble::as_tibble()}
-methods for \code{panel_responses} and \code{silicon_panel} objects.
+methods for \code{panel_responses} objects, and \code{tibble::as_tibble()} methods
+for \code{panel_responses} and \code{silicon_panel} objects.
 }

@@ -1,15 +1,5 @@
-# render.R ----------------------------------------------------------------------
-# Decoding of persona fields into the text a persona states. Every value of a
-# rendered field is either shown or left out for a recorded reason; the
-# constructors gather those records and report them once per call (a message
-# for values left out as missing, a warning for values shown in a form that
-# needs checking). The rules follow FocusGroup's survey renderer
-# (R/survey_rendering.R in FocusGroup), which LLMRpanel cannot import.
-
-# The labels that ANES and other releases give their missing-data codes, as
-# case-insensitive regular expressions. A copy of FocusGroup's
-# fg_default_na_strings(); tests/testthat/test-rendering.R checks that the two
-# stay identical.
+# Case-insensitive patterns for missing-data labels used by ANES and
+# other surveys. FocusGroup recognizes the same labels.
 .panel_na_strings <- c(
   "inapplicable", "missing", "refused", "don't know", "don.t know", "not asked",
   "legitimate skip", "no answer", "not applicable", "not available",
@@ -93,19 +83,14 @@
   out & !is.na(x)
 }
 
-# Whether a value or a value label marks an answer as missing. It must
-# match `na_strings`, and either carry a missing-data code (negative, or 90
-# and above: "-9. Refused", "97. Refused", "998. Don't know (where to rate)")
-# or say nothing but the matched wording once its code, interviewer markers
-# ("{VOL}", "(VOL)"), and asides in parentheses are set aside ("Refused to
-# answer", "I don't know", "Don't know/Refused (VOL.)"). So "2. Refused to take
-# sides", "Missing the old system", and "I keep missing the bus" are answers.
-# `code` gives a value label's code when it is known; otherwise a code is read
-# from a prefix such as "-9. ", "-9 ", "[-9] ", "(-9) ", or "99: ".
+# A matching phrase indicates missing data when the code is negative or at
+# least 90, or when only filler words and annotations are left. This keeps
+# answers such as "I keep missing the bus" and omits "Refused to answer".
+# Read a code from the label's prefix if the caller has no separate code.
 .panel_missing_filler <- c("i", "to", "answer", "answers", "the", "a", "an", "of",
                            "this", "that", "question", "questions", "item", "r",
                            "respondent", "or", "and", "skipped", "skip", "by", "for",
-                           "na", "n/a", "in", "on", "survey", "interview", "wave",
+                           "na", "in", "on", "survey", "interview", "wave",
                            "data", "here", "it", "me", "vol", "volunteered", "dk",
                            "rf", "also", "other")
 
@@ -130,10 +115,10 @@
                ignore.case = TRUE)
   core <- gsub("\\([^)]*\\)|\\[[^]]*\\]", " ", core)
   rest <- gsub(paste(na_strings, collapse = "|"), " ", core, ignore.case = TRUE)
-  words <- strsplit(tolower(rest), "[^a-z0-9/']+")
+  rest <- gsub("\\bn/a\\b", " na ", tolower(rest))
+  words <- strsplit(rest, "(*UCP)[\\s\\p{P}]+", perl = TRUE)
   bare <- vapply(words, function(w) {
-    w <- setdiff(w[nzchar(w)], "/")
-    !length(setdiff(w, .panel_missing_filler))
+    all(w[nzchar(w)] %in% .panel_missing_filler)
   }, logical(1))
   coded <- !is.na(code) & (code < 0 | code >= 90)
   matched & (coded | bare)
@@ -519,7 +504,6 @@
   .panel_take(.panel_decode_text(u, na_strings), match(v, u))
 }
 
-# One value of a column, decoded: a list of `text`, `issue`, and `detail`.
 .panel_value <- function(col, i, na_strings = .panel_na_strings) {
   .panel_take(.panel_decode(col, i, na_strings), 1L)
 }
@@ -575,7 +559,8 @@
 .panel_prepare <- function(data, columns, rows, na_strings) {
   rows <- unique(rows)
   decoded <- lapply(columns, function(f) .panel_decode(data[[f]], rows, na_strings))
-  list(columns = columns, rows = rows, decoded = decoded)
+  missing <- lapply(decoded, function(d) rows[is.na(d$text)])
+  list(columns = columns, rows = rows, decoded = decoded, missing = missing)
 }
 
 # The values of one row from a preparation: texts, issues, and details by
@@ -633,7 +618,6 @@
   out
 }
 
-# Placeholders a template uses.
 .panel_template_keys <- function(template) {
   tags <- regmatches(template, gregexpr("\\{[^{}]+\\}", template))[[1]]
   unique(substring(tags, 2L, nchar(tags) - 1L))
@@ -651,7 +635,6 @@
   out
 }
 
-# The text of each rendered persona without its record.
 .panel_texts <- function(rendered) {
   vapply(rendered, function(x) as.character(x)[[1]], character(1), USE.NAMES = FALSE)
 }
@@ -728,7 +711,6 @@
   invisible(rec)
 }
 
-# Warn when column names stand in for the questions of stated answers.
 .panel_wording_conditions <- function(fields) {
   unworded <- fields$field[fields$kind == "answer" & !fields$worded]
   if (!length(unworded)) return(invisible(NULL))

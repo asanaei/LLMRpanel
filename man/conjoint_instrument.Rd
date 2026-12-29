@@ -23,13 +23,13 @@ Administration draws profiles for each persona and asks the model to
 choose a profile by its label.
 }
 \details{
-Each persona-task pair is a separate request. Its \code{item_position} is
-instrument metadata and does not describe an order of exposure.
+Each persona-task pair is a separate request. Its \code{item_position} records
+its position in the instrument and does not describe an order of exposure.
 Profile choice options are permuted for each request.
 
-Profile descriptions follow profile-number order. Attributes within a
-description follow the design's attribute order. The initial profile
-table in \code{design} is not reused across personas.
+Profile descriptions appear in profile-number order. Within each
+description, attributes follow the design's attribute order.
+The profile table in \code{design} shows example draws.
 }
 \examples{
 set.seed(110)
@@ -41,7 +41,7 @@ design <- conjoint_design(
 instrument <- conjoint_instrument(
   design, "Which candidate do you prefer?"
 )
-cfg <- LLMR::llm_config("groq", "example-model")
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 runner <- function(experiments, ...) {
   experiments$response_text <- "Profile 1"
   experiments

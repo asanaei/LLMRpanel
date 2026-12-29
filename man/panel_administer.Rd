@@ -24,25 +24,26 @@ or \code{\link[=panel_from_personas]{panel_from_personas()}}.}
 
 \item{config}{An \code{LLMR::llm_config()} for a generative model.}
 
-\item{max_calls}{Maximum planned request count before confirmation is
-required. The default is 5000.}
+\item{max_calls}{Maximum number of planned requests before confirmation
+is required. The default is 5000.}
 
 \item{confirm}{Set \code{TRUE} to proceed when the request count exceeds
 \code{max_calls}.}
 
-\item{price_table, tokens_per_call}{Optional inputs for a preflight cost
-calculation. Supply both. \code{price_table} uses the \code{\link[LLMR:llm_usage]{LLMR::llm_usage()}}
-format, with \code{model}, \code{input}, and \code{output} columns and prices per
-million tokens. A single \code{tokens_per_call} value gives a total priced
-over the possible input-output allocation. Two values, \code{c(input, output)}, specify the allocation. The package supplies neither prices
-nor estimated token counts.}
+\item{price_table, tokens_per_call}{Supply both to estimate cost before
+sending requests. Use a table with \code{model}, \code{input} and \code{output} columns
+and prices per million tokens. Give \code{tokens_per_call} as
+\code{c(input, output)} for a single estimate or as a total for a range
+from the cheaper rate to the more expensive one. A one-row table
+applies to any model. A message flags a name mismatch.}
 
 \item{.runner}{Optional function \verb{(experiments, ...)} for offline or
 external execution. It receives a data frame with \code{config} and
 \code{messages} list-columns and returns the experiment rows with
 \code{request_id} and \code{response_text}. Each submitted request identifier
 must occur once. Returned rows may be reordered. The default uses
-\code{\link[LLMR:call_llm_par]{LLMR::call_llm_par()}}.}
+\code{\link[LLMR:call_llm_par]{LLMR::call_llm_par()}}. Keep its \code{response} list-column to record
+which model answered and how LLMR changed the settings.}
 
 \item{...}{Passed to the runner.}
 }
@@ -52,13 +53,16 @@ A \code{panel_responses} object.
 \item \code{data} contains one row per persona-item pair. Its identifiers are
 \code{persona_id}, \code{item_id}, and \code{type}.
 \item \code{item_position} is the item's fixed, 1-based instrument position.
-\code{option_order} records displayed options separated by \code{|}.
+\code{option_order} records displayed options separated by \code{|}. If an
+option contains \code{|}, the record gives the positions in the supplied
+option vector, separated by commas. For example, \verb{2,1} means the
+second option appeared first.
 \item \code{response} contains the matched option or open-item text. \code{score}
 gives the 1-based position on a Likert item's supplied scale.
-\item Execution columns retain \code{response_text}, \code{response_id}, \code{success},
-\code{error_message}, \code{finish_reason}, \code{model}, and \code{provider}.
-Request hashes, model versions, and creation times are retained
-when supplied by the runner.
+\item \code{response_text}, \code{response_id}, \code{success}, \code{error_message},
+\code{finish_reason}, \code{model}, and \code{provider} record execution details.
+\code{response_id} links the row to the provider's record. The object
+keeps model versions and creation times when the runner supplies them.
 \item Conjoint administrations include recorded profile draws in a
 \code{profiles} list-column.
 \item \code{panel} and \code{instrument} retain the supplied study objects.
@@ -66,25 +70,51 @@ when supplied by the runner.
 \item \code{usage} retains available token or duration records and their
 execution identifiers. It is \code{NULL} when no usage fields were
 returned.
+\item \code{requests} lists requests in submission order. Its \code{messages} column
+includes the rendered persona. The table omits the configuration.
+\item \code{meta} records the declared model and selected generation settings, the
+sentences in \code{prompt_templates}, the fields shown, and the sampling
+details. \code{rows} lists the row numbers in the sampling pool.
+\code{source_rows} gives the source row number for each persona in panel order.
+The function warns and records \code{NA} when it cannot trace a persona
+to its source row.
+\code{weights} records the supplied values in pool order when used.
+The metadata also records the missing value patterns, start time and
+versions of R and the packages. The record omits credentials and
+transport settings. \code{meta$settings$hooks} lists the names of any
+functions supplied in \code{\link[LLMR:llm_config]{LLMR::llm_config()}} to change the HTTP request
+(\code{req_builder}), request body (\code{request_modifier}) or reply
+(\code{response_modifier}).
+\item \code{meta$served_models} gives the model IDs the provider reported in
+request order. \code{meta$reused} marks replies read from a log.
+Each entry in \code{meta$adjustments} holds the table of changes from
+\code{\link[LLMR:call_llm]{LLMR::call_llm()}}. An empty table means LLMR made no changes.
+\code{NA} marks missing records.
 }
 }
 \description{
-Creates one independent request for each persona-item pair. The persona
-is placed in the system message, and the item and its options are placed
-in the user message.
+Each request puts the persona in the system message and one item
+in the user message. The user message includes any response options.
+\link{panel_items} describes how the package matches replies. The function
+sets \code{response} to \code{NA} for a failed request and keeps any text the
+runner returns in \code{response_text}.
 }
 \details{
-Closed-item replies are matched to the offered options. Unmatched
-replies receive \code{NA}. Open-item replies retain their text with
-surrounding whitespace removed.
+Each row of \code{panel} needs nonempty persona text and a unique \code{persona_id}.
 
-Requests do not contain earlier items or responses. Instrument position
-therefore does not describe an order of exposure.
+Each request presents one item on its own. Instrument position gives
+the item's place in the supplied instrument.
 
 With \code{"option_order"} randomization, choice options are permuted for
 each request. Likert scales retain their supplied order or are reversed,
 each with probability one-half. Likert scores always use the supplied
 scale order.
+
+To keep every model call with its full reply, call
+\code{LLMR::llm_log_enable("study.jsonl")} before you administer the
+instrument. \code{\link[LLMR:llm_log_read]{LLMR::llm_log_read()}} opens the file as a data frame. With
+\code{reuse = TRUE}, a second run with the same seed takes the replies it
+finds in the file and sends only the rest.
 }
 \examples{
 set.seed(110)
@@ -94,7 +124,7 @@ panel <- panel_from_margins(
 instrument <- panel_instrument(
   item_likert("wk4", "A four-day work week would benefit society.")
 )
-cfg <- LLMR::llm_config("groq", "example-model")
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 runner <- function(experiments, ...) {
   experiments$response_text <- "agree"
   experiments

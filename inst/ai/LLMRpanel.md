@@ -5,38 +5,27 @@ description: Create persona panels, administer survey and experimental instrumen
 
 # LLMRpanel usage guide
 
-This guide summarizes the principal objects and functions. For a worked
-example, see `vignette("design", package = "LLMRpanel")`.
+Install with `install.packages("LLMRpanel")`. See
+`vignette("design", package = "LLMRpanel")` for an offline pilot.
 
-## Install
+Use a simulated panel to test wording or measure how a model responds
+to different personas. Its shares cannot estimate population opinions.
+A human benchmark measures agreement on the covered items only.
 
-```r
-remotes::install_github("asanaei/LLMRpanel")   # depends on LLMR (>= 0.8.9)
-```
-
-## Scope and benchmark comparison
-
-Use persona panels to pretest instruments, pilot experimental designs, or
-measure responses from a configured model under specified personas.
-`panel_benchmark()` compares response shares with a supplied human benchmark.
-Printed results state `NOT BENCHMARKED`, `PARTIALLY BENCHMARKED (n/m)`, or
-`BENCHMARKED`. Without such a benchmark, the shares describe the model run and
-do not estimate a human population.
-
-## Core API (exact signatures)
+## Function reference
 
 ```r
 panel_from_margins(margins, n, persona_template = NULL)
 panel_from_data(data, n, persona_template = NULL, columns = NULL,
                 weights = NULL, na_strings = NULL)   # joint draws from rows
 panel_from_personas(data, n = NULL, rows = NULL, weights = NULL,
-                    questions = NULL, na_strings = NULL)
+                    questions = NULL, na_strings = NULL, columns = NULL)
 as_persona_frame(data, questions = NULL, demographics = NULL, answers = NULL)
 item_likert(id, text, scale = c("strongly disagree", "disagree", "neutral",
                                 "agree", "strongly agree"))
 item_choice(id, text, options)
 item_open(id, text)
-panel_instrument(items, randomize = "option_order")
+panel_instrument(items, randomize = "option_order", prompt_templates = NULL)
 conjoint_design(attributes, n_tasks = 5L, profiles_per_task = 2L)
 conjoint_instrument(design, question = "Which profile do you prefer?")
 
@@ -58,127 +47,148 @@ tibble::as_tibble(responses)
 tibble::as_tibble(panel)
 ```
 
-## Canonical workflow
+## Offline pilot
 
 ```r
 library(LLMRpanel)
-set.seed(110)   # panel draws and option order use the session's RNG
-
-panel <- panel_from_margins(
-  list(age   = c("18-34" = .3, "35-64" = .45, "65+" = .25),
-       party = c(left = .45, right = .45, independent = .10)),
-  n = 500,
-  persona_template = "A {age}-year-old voter who leans {party}.")
-
-instrument <- panel_instrument(list(
-  item_likert("wk4",  "A four-day work week would benefit society."),
-  item_choice("fund", "Fund first?", c("public transit", "road repair"))))
-
-cfg  <- LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
-resp <- panel_administer(panel, instrument, cfg)
-panel_bias_audit(resp)                    # order effects, nonresponse
-LLMR::diagnostics(resp)                   # audit plus benchmark state
-bench <- data.frame(item_id = "fund",     # from ANES/GSS/your fielded study
+set.seed(110)
+people <- LLMRpanel::anes_2024_personas
+panel <- panel_from_personas(people, n = 40,
+                             columns = attr(people, "demographic_fields"))
+instrument <- panel_instrument(
+  list(item_likert("wk4", "A four-day work week would benefit society."),
+       item_choice("fund", "What should the city fund first?",
+                   c("public transit", "road repair"))),
+  prompt_templates = list(closed = "Give just one option as written.")
+)
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+pick_first <- function(experiments, ...) {
+  experiments$response_text <- sub("[|].*", "", experiments$option_order)
+  experiments$success <- TRUE
+  experiments
+}
+resp <- panel_administer(panel, instrument, cfg, .runner = pick_first)
+resp$requests$messages[[1]]
+LLMR::diagnostics(resp)
+bench <- data.frame(item_id = "fund",
                     response = c("public transit", "road repair"),
                     share = c(.41, .59))
-resp <- panel_benchmark(resp, bench, "city survey 2025")
+resp <- panel_benchmark(resp, bench, "Invented shares")
+resp$benchmark$table
 LLMR::report(resp)
 
-# conjoint: design -> instrument -> administer -> AMCEs
 set.seed(110)
 design <- conjoint_design(list(price = c("low", "high"),
                                origin = c("domestic", "imported")), n_tasks = 4)
-cj <- panel_administer(panel, conjoint_instrument(design), cfg)
-conjoint_amce(cj)
+cj <- panel_administer(panel, conjoint_instrument(design), cfg,
+                       .runner = pick_first)
+amce <- conjoint_amce(cj)
+amce
 ```
 
-## Rules
+The runner chooses the first displayed label. It works for these items
+because none of their labels contain a vertical bar. To use the model,
+configure Groq and omit `.runner`. The survey schedules 80 requests
+and the conjoint schedules 160. Both administration routes stop above
+`max_calls` unless you set `confirm = TRUE`.
 
-- The package contains no population data. Its one dataset,
-  `anes_2024_personas`, holds 100 diversity-selected ANES 2024 respondents
-  with no survey weights; it stands for no population. Supply the margins or
-  source rows used to construct a panel.
-- Persona values are decoded when rendered: labeled survey columns (as
-  `haven::read_dta()` returns them) show their labels, unlabeled codes on an
-  endpoint-labeled scale read "5 on a scale from 1 (...) to 7 (...)", and
-  missing-data labels ("-9. Refused", "-8. Don't know") matching
-  `na_strings` are left out, with a message. Identifier columns (`id`,
-  `caseid`, `respondent_id`, and the like) and the `weights` column are never
-  rendered. Pass `questions` so that stated answers are shown under their
-  question wording rather than their column names.
-- Administration requires an explicit `config`; there is no implicit provider
-  default.
-- `panel_batch_submit(..., state_path = path)` saves the panel batch job at
-  `path` for later `panel_batch_status(path)` or `panel_batch_fetch(path)` calls.
-  A saved job requires an API key handle built with
-  `LLMR::llm_api_key_env()`, not a literal key.
-- `panel_from_margins()` samples attributes independently.
-  `panel_from_data()` samples complete microdata rows and retains relationships
-  among the selected columns. `LLMR::report()` identifies margins, microdata
-  rows, or supplied personas as the panel source.
-- A benchmark data frame has columns `item_id`, `response`, and `share`.
-  Shares should sum to 1 within each item. The comparison uses covered items
-  and reports the number of closed items covered.
-- Each persona-item pair is an independent request, so the model never sees
-  an item order; `item_position` is the item's fixed position in the
-  instrument. By default `panel_instrument()` permutes choice options and
-  shows a Likert scale reversed with probability one-half;
-  `randomize = character(0)` keeps the supplied order. `panel_bias_audit()`
-  tests whether responses are associated with the first option shown.
-- Likert `score` is the 1-based position in the scale supplied to
-  `item_likert()` and is stored in `responses$data`.
-- Unmatched closed-item replies remain `NA` and are counted as nonresponse.
-  Their raw `response_text` remains available in `responses$data`. That tibble
-  also retains `response_id`, `success`, `model`, and `provider`, plus
-  `finish_reason` when the runner supplies it.
-- `panel_administer()` and `panel_batch_fetch()` return the same response fields
-  and attached study information: a classed list with `data`, `panel`,
-  `instrument`, `benchmark`, and `usage` fields.
-- `panel_usage()` summarizes `responses$usage` and keeps model and provider in
-  its result so a supplied price table attaches to the model that incurred the
-  usage.
-- `conjoint_design()` returns a classed list with a profile tibble in
-  `$profiles` and the attribute universe in `$attributes`.
-- `conjoint_amce()` requires responses from `conjoint_instrument()` and clusters
-  standard errors by persona. Its classed result retains run counts as ordinary
-  columns. Reference rows have estimate 0 and missing standard errors.
-  `attr(amce, "reference")` names each attribute's reference level, the first
-  declared level present in the estimation data, and `attr(amce, "n_clusters")`
-  counts the personas whose responses were estimated; `n_respondents` counts
-  every persona administered.
-- `LLMR::diagnostics()` returns the bias audit and benchmark fields.
-  `LLMR::report()` returns the classed report.
-- `tibble::as_tibble(responses)` returns the plain `responses$data` tibble.
-- Subset or transform `responses$data`; the response object's panel,
-  instrument, benchmark, and usage fields remain separate.
-- Set a seed before reproducible panel or design draws. Package functions do
-  not set one.
+## Choose the panel
 
-## Offline tests and recorded-response runs
+- `panel_from_margins()` draws each attribute independently. Name each
+  level and supply nonnegative finite weights with a positive total.
+  Every `{name}` in the template must match a margin.
+- `panel_from_data()` samples rows with replacement. Name a weight
+  column to draw in proportion to its values. A plain data frame gives
+  field names and values. Use `as_persona_frame()` to separate background
+  from stated answers and attach question labels.
+- `panel_from_personas()` applies `rows` before sampling. Supply row
+  numbers, a logical vector or a function returning one logical value
+  per row. Use a weight column name or numeric weights aligned with
+  that pool. With `n = NULL`, every selected row enters once and weights
+  have no effect. Sampling uses replacement only above the pool size.
+  Otherwise weights apply to the remaining rows at each draw. Drawing
+  the whole pool lets weights affect only the order.
+- The 100 bundled ANES respondents were chosen for variety and have
+  no survey weights. The default includes up to 105 attitude and vote
+  fields. Select `columns` to avoid giving away an answer. The studio
+  starts with demographics alone.
+- Inspect `panel$persona` before administration. The constructors decode
+  labeled survey values and omit missing labels such as "-9. Refused".
+  Customize missing labels with `na_strings`. The model sees the short
+  dictionary labels unless `questions` supplies replacements. Recognized
+  identifiers, `ideology_score` and the column named by `weights` stay
+  out of the text. Exclude other sensitive fields yourself.
+- Set a seed before drawing a panel and again before administration
+  to repeat assignments. Each persona needs text and a unique ID.
 
-`panel_administer()` takes a `.runner` argument after its ordinary arguments.
-The runner is a `function(experiments, ...)` that receives a data frame with
-`config` and `messages` list-columns and returns those rows with `request_id`
-and `response_text` columns. Each submitted `request_id` must appear once;
-returned rows may be in any order. Pass a runner to run offline or
-deterministically in tests. The default is a live `LLMR::call_llm_par()` call.
-In the request data frame the persona is in `messages[["system"]]` and the item
-and options are in `messages[["user"]]`.
+## Read the responses
 
-## Error meanings
+- Each persona-item pair gets a separate request without earlier answers.
+  The `prompt_templates` entries are `system` for the opening, `closed`
+  for listed options and `open` for free text. Omitted entries keep
+  their defaults.
+- `item_position` counts from 1 in the instrument. The package shuffles choice labels.
+  It reverses Likert scales with probability one-half. Use
+  `randomize = character(0)` for fixed order. If a label contains `|`,
+  `option_order` gives comma-separated positions such as `2,1`.
+- `panel_administer()` and `panel_batch_fetch()` return a `panel_responses`
+  list with `data`, `panel`, `instrument`, `benchmark`, `usage`, `requests`
+  and `meta`. Use `tibble::as_tibble(resp)` for `resp$data`.
+  Compare `response_text` with `response`. Failed requests, unmatched
+  closed answers and blank open replies give `NA`. Likert `score` counts
+  from 1 in the supplied scale order.
+- `panel_bias_audit()` counts execution failures and unmatched closed
+  replies separately. It tests association with the first option shown.
+  Check `order_test_note` for missing p-values. `LLMR::diagnostics()`
+  adds benchmark state, coverage and mean absolute deviation.
+- Use unique `item_id` and `response` pairs with exact option labels.
+  Each item's `share` values must sum to 1 within 0.01. Omitted options
+  count as zero on covered items. The example prints
+  `PARTIALLY BENCHMARKED` because only one of two closed items has
+  benchmark shares. `deviation` subtracts human shares from panel shares
+  among valid answers. Check `resp$benchmark$nonresponse` for failure
+  rates and missing answers among requests that did not fail.
+- Conjoint tasks cannot use marginal benchmarks. Administration draws
+  profiles per persona and stores them in `cj$data$profiles`. The design
+  warns about duplicates after 25 retries. Use fewer profiles or more
+  levels. `conjoint_amce()` clusters standard errors by persona.
+  `attr(amce, "reference")` gives the first declared level present for
+  each attribute in usable profiles. Absent levels may never have been
+  drawn or may have appeared only in unusable tasks. Reference rows
+  have estimate zero and missing standard errors.
 
-- "covers none of the administered items" -> benchmark `item_id`s do not
-  match the instrument's ids.
-- "too small for distinct profiles" (warning) -> enlarge conjoint attribute
-  levels or accept duplicate profiles knowingly.
-- "25 redraws found no distinct one" (warning) -> draw the design again or show
-  fewer profiles per task.
-- "replies cannot tell apart" -> two option or scale labels are equal after
-  ignoring case and surrounding spaces; rename one.
-- "Some declared conjoint levels are absent from the estimation data"
-  (warning) -> failed or unparsed executions removed every profile showing a
-  level; when it was an attribute's first level, effects are relative to the
-  level the warning names.
-- "must be a *named* probability vector" -> name every margin level.
-- "needs an administration of a conjoint_instrument()" -> `conjoint_amce()`
-  was given a plain instrument; build it with `conjoint_instrument(design)`.
+An item with no matching replies has undefined panel shares. Its
+deviations and the overall mean absolute deviation are `NA`. If every
+request for a covered item failed, the comparison stops. Check
+`success` and `error_message` before changing the question. An empty
+reply with `finish_reason` equal to "length" can mean that the model
+spent its output budget on reasoning.
+
+For conjoint estimates, compare `n_respondents` with
+`attr(amce, "n_clusters")`. The first counts all personas in the tasks.
+The second counts those with at least one usable choice. The printed
+header gives both counts. The returned table also separates failed
+requests from missing choices.
+
+## Keep a record
+
+- The default runner uses `LLMR::call_llm_par()`. A custom runner must
+  return each submitted `request_id` once with `response_text`, in any
+  order. Read the first persona in `experiments$messages[[1]][["system"]]`
+  and the question in `experiments$messages[[1]][["user"]]`.
+- Keep results private. `requests` contains messages with persona text.
+  `meta` records sampling details and wording. Inspect `served_models`,
+  `adjustments` and `reused` in request order. `NA` means unknown.
+  `LLMR::report(resp)` names fields shown and settings dropped.
+  `panel_usage(resp)` summarizes recorded usage by the requested model.
+- Enable `LLMR::llm_log_enable("study.jsonl", reuse = TRUE)` before
+  administration to reuse matching replies and send missing requests.
+  Use `reuse = "only"` for offline replay. A missing reply fails that row.
+- For batches, use `LLMR::llm_api_key_env("GROQ_API_KEY")` without a
+  fallback for Groq. Choose a writable `state_path`. Pass the saved
+  path to `panel_batch_status()` and fetch after completion. The job file
+  contains persona text and questions. The result counts omitted requests
+  in `meta$omitted` and marks them as failures.
+- The studio keeps completed rows when stopped. Repetitions share
+  assignments and have separate order tests. Run `source("rebuild.R")`
+  in the unzipped download to rebuild tables offline.

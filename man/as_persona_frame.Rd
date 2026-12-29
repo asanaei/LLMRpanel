@@ -2,42 +2,41 @@
 % Please edit documentation in R/persona_frame.R
 \name{as_persona_frame}
 \alias{as_persona_frame}
-\title{Attach the persona contract to a data frame}
+\title{Separate background from survey answers}
 \usage{
 as_persona_frame(data, questions = NULL, demographics = NULL, answers = NULL)
 }
 \arguments{
-\item{data}{A data frame, one respondent per row. Columns may hold text,
-numbers, factors, or labeled survey values as \code{haven::read_dta()} and
-\code{haven::read_sav()} return them; values are decoded when the personas
-are rendered, by the rules under "Rendering of values" in
-\code{\link[=panel_from_personas]{panel_from_personas()}}.}
+\item{data}{A data frame with one row per person. The panel constructors
+convert labeled values to text. See \code{\link[=panel_from_personas]{panel_from_personas()}}.}
 
-\item{questions}{Optional named character vector mapping column names to the
-human question wording, e.g.
-\code{c(pid = "Party identification", ab = "Abortion position")}. Columns absent
-from this map keep their column name. Without it the column names stand in
-for the questions, which is formatting, not a faithful translation, and
-rendering the stated answers draws a warning.}
+\item{questions}{A named character vector such as
+\code{c(pid = "Party identification")}. An answer without question text
+appears under its column name and triggers a warning during rendering.}
 
-\item{demographics}{Optional character vector of columns to treat as
-demographic background (the rest become stated answers). Defaults to the
-common demographic names found in \code{data}.}
+\item{demographics}{Names of background columns. The default recognizes
+common names such as \code{age}. Select \code{demo_} columns explicitly.}
 
-\item{answers}{Optional character vector restricting which columns may appear
-as stated answers. Defaults to every column that is not a demographic, an
-\code{id}-named, or a \code{weight}-named column, so analysis-only columns do not leak
-into the prompt. Identifier columns are never rendered, even when named
-here.}
+\item{answers}{Names of columns to use as survey answers. The default
+skips demographics and common ID and weight names. Specify the
+columns to keep other analysis variables out of the text.}
 }
 \value{
-\code{data} with the persona contract attached and class \code{persona_frame}.
+The data frame with three attributes. \code{demographic_fields}
+names the background columns, and \code{answer_fields} names the survey
+answer columns. \code{dictionary} is a table with one row per selected
+column. It gives the column name (\code{handle}), the label used in the
+persona text (\code{question}), and the group (\code{domain}, either
+\code{"demographic"} or \code{"answer"}). The leading classes are
+\code{llmrpanel_persona_frame} and \code{persona_frame}.
 }
 \description{
-Attaches persona metadata to a decoded data frame. When a \code{persona_frame} is
-passed to \code{\link[=panel_from_data]{panel_from_data()}} without a template, demographic fields and
-stated answers are rendered separately. A question map supplies the wording
-used for answer fields. Plain data frames use the flat key-value rendering.
+\code{\link[=panel_from_data]{panel_from_data()}} uses the field groups and question labels when
+\code{persona_template} is \code{NULL}. \code{\link[=panel_from_personas]{panel_from_personas()}} also uses them.
+}
+\details{
+Each name in \code{questions}, \code{demographics} or \code{answers} must name
+a column of \code{data}.
 }
 \examples{
 df <- data.frame(

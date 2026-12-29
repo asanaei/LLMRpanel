@@ -10,20 +10,42 @@ run_panel_studio(...)
 \item{...}{Passed to \code{\link[shiny:runApp]{shiny::runApp()}} (e.g. \code{port}, \code{launch.browser}).}
 }
 \value{
-Invisibly, the value of \code{\link[shiny:runApp]{shiny::runApp()}}; called for the side effect
-of starting the app.
+The value returned by \code{\link[shiny:runApp]{shiny::runApp()}}.
 }
 \description{
 Starts a Shiny application that builds a persona panel, administers a choice
 item or conjoint instrument, and presents the package's diagnostics and
 design analyses. Choice-item response shares can be compared with an
-optional benchmark. The application can download the responses and report
-in a zip file, with the benchmark table when one is available.
+optional benchmark.
 }
 \details{
-The GUI is optional. It needs the suggested packages \code{shiny}, \code{bslib}, \code{DT},
-and \code{LLMR.shiny}; install them first. Keys are read from environment variables
-only, never pasted into the app; a deterministic demo mode runs offline.
+The zip file includes the result object, settings, seeds, LLMR log,
+responses, report and any benchmark table. Unzip the file and run
+\code{source("rebuild.R")} in that directory. The script builds the tables
+from the saved answers without contacting a provider. Keep the files
+private. They contain persona text and replies.
+
+If you turned on a log with \code{\link[LLMR:llm_log_enable]{LLMR::llm_log_enable()}}, the app records
+its calls there. With \code{reuse = TRUE} it reads the replies that the log
+holds and sends the other requests. With \code{reuse = "only"} it sends
+nothing.
+The downloaded log contains only exchanges made during the run. It is
+empty for a demo or a run that only reads saved replies.
+
+The app shows progress between requests in live mode. Selecting Stop keeps
+completed rows. Each repetition uses the same panel, option orders and
+conjoint profiles, when present. The app uses \code{\link[=panel_bias_audit]{panel_bias_audit()}} to
+test in each run whether the chosen response is associated with the option
+shown first. The consistency table and plot need at least
+two complete runs. A blank token limit lets LLMR and the provider
+use their defaults.
+
+The result records the panel and assignment seeds in \code{meta}. A blank
+seed uses the session's random stream. For repeated runs with a blank
+seed, the app draws and records an assignment seed.
+
+The GUI needs the suggested packages \code{shiny}, \code{bslib}, \code{DT} and
+\code{LLMR.shiny}. Set API keys in the environment. The demo runs offline.
 }
 \examples{
 if (interactive() &&

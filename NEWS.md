@@ -1,3 +1,13 @@
+# LLMRpanel 0.7.0
+
+* Requires LLMR 0.10.0.
+* `panel_instrument(prompt_templates = )` replaces the instructions.
+* `panel_from_personas(columns = )` chooses what the model sees.
+* Results keep the requests, the wording, and the model that answered.
+* Empty personas, repeated ids, unknown columns, and a fractional `n` are errors.
+* An empty open answer is `NA`.
+* Studio: empty benchmark, no hidden cap, stop at any time, download files that rebuild the tables.
+
 # LLMRpanel 0.6.3
 
 ## The bundled ANES personas

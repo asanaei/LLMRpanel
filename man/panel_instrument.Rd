@@ -4,30 +4,37 @@
 \alias{panel_instrument}
 \title{Assemble an instrument}
 \usage{
-panel_instrument(items, randomize = "option_order")
+panel_instrument(items, randomize = "option_order", prompt_templates = NULL)
 }
 \arguments{
 \item{items}{A list of \link{panel_items}, or a single item. Item identifiers
 must be unique.}
 
-\item{randomize}{\code{"option_order"} by default. Choice options are permuted
-for each response. A Likert scale retains its supplied order or is
-reversed, each with probability one-half. Use \code{character(0)} to retain
+\item{randomize}{The default is \code{"option_order"}, which permutes choice
+options for each response. A Likert scale keeps its supplied order or is
+reversed, each with probability one-half. Use \code{character(0)} to keep
 the supplied option order.}
+
+\item{prompt_templates}{A named list of replacement sentences. \code{system}
+introduces the persona. \code{closed} asks for one listed option and \code{open}
+asks for a short answer. Each entry takes one nonempty string. Omit
+an entry to keep its wording. \code{NULL} keeps all three sentences.}
 }
 \value{
-A \code{panel_instrument} object containing \code{items} and \code{randomize}.
+A \code{panel_instrument} with \code{items}, \code{randomize}, and the complete
+\code{prompt_templates} list.
 }
 \description{
 Combines survey items and records the option-order randomization used
 during administration.
 }
 \details{
-Each persona-item pair is administered as an independent request.
-The model does not receive earlier items or responses. \code{"item_order"}
-is therefore refused.
+Each persona-item pair is a separate request. The model does not receive
+earlier items or responses, so \code{"item_order"} is not allowed.
 
 Administration records the displayed options in \code{option_order}.
+If any option contains a vertical bar, the record uses positions in
+the supplied vector. See \code{\link[=panel_administer]{panel_administer()}} for the format.
 \code{item_position} is the item's fixed, 1-based position in the instrument.
 Likert scores use the supplied scale order, including when the displayed
 scale is reversed.
@@ -40,6 +47,7 @@ panel_instrument(list(
 
 panel_instrument(
   item_choice("fund", "Choose an investment.", c("transit", "roads")),
-  randomize = character(0)
+  randomize = character(0),
+  prompt_templates = list(closed = "Give just one option as written.")
 )
 }

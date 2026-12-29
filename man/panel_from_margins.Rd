@@ -7,29 +7,26 @@
 panel_from_margins(margins, n, persona_template = NULL)
 }
 \arguments{
-\item{margins}{A named list; each element a named probability vector,
-e.g. \code{list(age = c("18-34" = .3, "35-64" = .45, "65+" = .25))}.
-Probabilities are renormalized if they do not sum to 1.}
+\item{margins}{A named list of named numeric vectors, such as
+\code{list(age = c("18-34" = .3, "35-64" = .45, "65+" = .25))}.
+The weights must be finite and nonnegative, with a positive finite
+sum. The function divides each weight by the sum.}
 
-\item{n}{Panel size.}
+\item{n}{Panel size. Supply a positive whole number.}
 
-\item{persona_template}{Text with \code{{attribute}} placeholders rendered
-per persona. \code{NULL} builds a plain "attribute: value" persona.}
+\item{persona_template}{Text with \code{{attribute}} placeholders filled in
+for each persona. Each placeholder must name a margin. \code{NULL} builds a
+plain "attribute: value" persona.}
 }
 \value{
-A \code{silicon_panel}: a tibble with \code{persona_id}, one column per
-attribute, and \code{persona} (the rendered text).
+A \code{silicon_panel} tibble with \code{persona_id}, one column per
+attribute, and \code{persona} (the persona text). The \code{design} attribute
+records the template and the field names it uses.
 }
 \description{
-Samples \code{n} personas with attributes drawn independently from the
-supplied margins, and renders each persona's text from a template.
-Attributes are sampled independently, so the result does not preserve their
-joint distribution. Use \code{\link[=panel_from_data]{panel_from_data()}} to sample complete microdata
-rows.
-}
-\details{
-For a reproducible panel, set a seed before calling (the function never
-sets one itself).
+The function draws each attribute independently for \code{n} personas.
+Use \code{\link[=panel_from_data]{panel_from_data()}} to keep observed combinations of attributes
+together. Set a seed before the draw to reproduce it.
 }
 \examples{
 set.seed(110)

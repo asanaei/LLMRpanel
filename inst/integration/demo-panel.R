@@ -1,18 +1,5 @@
-# Live integration demo for LLMRpanel: a small silicon-survey administration
-# against a real (cheap) model. Lives under inst/integration so R CMD check
-# never runs it; you are billed only when you run it yourself. It exercises:
-#   item_likert() + item_choice() -> panel_instrument()
-#   panel_from_margins() (synthetic personas) -> panel_administer() (live)
-#   -> LLMR::report()
-#
-# The survey items are neutral, authored for this demo (no copyrighted text).
-# Options are terse because panel_administer() exact-matches the model's reply
-# against the option strings.
-#
-# Run with a key in the environment, e.g.:
-#   GROQ_API_KEY=... Rscript inst/integration/demo-panel.R
-
-# A live runner that fails loud on any unsuccessful row (see demo-coder.R).
+# Run with GROQ_API_KEY configured. The default panel schedules 12 paid
+# requests. The runner stops if any request fails.
 .live_runner <- function(experiments, ...) {
   res <- LLMR::call_llm_par(experiments, progress = FALSE, max_workers = 1L, ...)
   if ("success" %in% names(res) && !all(res$success %in% TRUE)) {
@@ -29,8 +16,6 @@ run_panel_demo <- function(provider = Sys.getenv("LLMR_DEMO_PROVIDER", "groq"),
   stopifnot(requireNamespace("LLMRpanel", quietly = TRUE))
   library(LLMRpanel)
 
-  # Terse option strings: the model is asked to answer with exactly one of them,
-  # and panel_administer() exact-matches the reply.
   instrument <- panel_instrument(
     list(
       item_likert("libraries_value",
@@ -45,7 +30,6 @@ run_panel_demo <- function(provider = Sys.getenv("LLMR_DEMO_PROVIDER", "groq"),
     ),
     randomize = character(0))
 
-  # A synthetic panel of n personas drawn from simple, named margins.
   set.seed(110)
   panel <- panel_from_margins(
     margins = list(
@@ -56,11 +40,9 @@ run_panel_demo <- function(provider = Sys.getenv("LLMR_DEMO_PROVIDER", "groq"),
     persona_template = "You are a {age} resident who is a {reads}."
   )
 
-  # See demo-coder.R: reasoning models need room past hidden reasoning. 160
-  # tokens reliably leaves room for the one-word answer (64 did not).
+  # This cap includes reasoning. Raise it if the model runs out of space.
   cfg <- LLMR::llm_config(provider, model, temperature = 0, max_tokens = 160)
 
-  # Live administration (the model answers each item as each persona).
   responses <- panel_administer(panel, instrument, cfg, .runner = .live_runner)
   report <- LLMR::report(responses)
 

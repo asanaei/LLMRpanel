@@ -2,7 +2,7 @@
 % Please edit documentation in R/benchmark.R
 \name{panel_bias_audit}
 \alias{panel_bias_audit}
-\title{Summarize execution failures, parse failures, and first-option sensitivity}
+\title{Summarize failed requests, parse failures, and first-option sensitivity}
 \usage{
 panel_bias_audit(responses)
 }
@@ -10,27 +10,32 @@ panel_bias_audit(responses)
 \item{responses}{A \code{\link[=panel_administer]{panel_administer()}} result.}
 }
 \value{
-A tibble: \code{item_id}, \code{n}, \code{parse_failures}, \code{execution_failures},
-\code{order_effect_p}, and \code{order_test_note}. \code{order_effect_p} is the
-first-option chi-squared p-value. When it is \code{NA}, \code{order_test_note} says
-why: the item is open, its option order did not vary, fewer than four
-responses parsed, every parsed response is the same, one option was shown
-first in every parsed response, the expected cell counts are below five,
-or the test itself failed, in which case a warning is also issued.
-\code{order_test_note} is \code{NA} when a p-value is reported.
+A tibble with one row per item. \code{n} counts requests for
+\code{item_id}. The table gives \code{execution_failures} and \code{parse_failures}
+separately. \code{\link[=run_panel_studio]{run_panel_studio()}} adds a \code{run} column when it repeats
+an administration. With that column, the function returns one row
+per item per run and tests each run separately.
+
+\code{order_effect_p} gives the chi-squared p-value. \code{order_test_note}
+is \code{NA} when the test returns a p-value and explains any missing
+p-value. The test needs a closed item with varying option order
+and at least four parsed answers. Both the answers and the first
+option must vary among those replies. Every expected cell count
+must reach five. An ambiguous first option or a failed test also
+triggers a warning.
 }
 \description{
-Counts execution and parse failures by item. For closed items administered
-with randomized option order, it also applies a chi-squared test to the
-chosen response and the option shown first. The test does not use the full
-option permutation.
+The function counts failed requests for each item. For closed items, it
+also counts replies that could not be matched to an option, excluding
+failed requests. It uses a chi-squared test to check whether the chosen
+response is associated with the option shown first.
 }
 \examples{
 panel <- panel_from_margins(list(group = c(A = 1)), n = 4)
 instrument <- panel_instrument(
   item_choice("pick", "Choose one.", c("A", "B")),
   randomize = character(0))
-config <- LLMR::llm_config("groq", "example-model")
+config <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 runner <- function(experiments, ...) {
   experiments$response_text <- "A"
   experiments$success <- TRUE

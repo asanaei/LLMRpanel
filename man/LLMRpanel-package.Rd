@@ -6,13 +6,18 @@
 \alias{LLMRpanel-package}
 \title{Survey and experiment design with language model persona panels}
 \description{
-LLMRpanel administers survey and experimental instruments to panels of
-language model personas. \code{\link[=panel_from_margins]{panel_from_margins()}} draws attributes from
-supplied margins. \code{\link[=panel_from_data]{panel_from_data()}} samples microdata rows, and
-\code{\link[=panel_from_personas]{panel_from_personas()}} uses a prepared persona data frame, such as the
-bundled \link{anes_2024_personas}.
+Use a simulated panel to pilot question wording or check whether the
+model's answer depends on which option appears first. The answers
+describe the model under the personas you supply. They cannot estimate
+public opinion. Agreement with human answers on one item does not
+establish agreement on others.
 }
 \details{
+\code{\link[=panel_from_margins]{panel_from_margins()}} draws attributes independently.
+\code{\link[=panel_from_data]{panel_from_data()}} samples whole rows with replacement.
+\code{\link[=panel_from_personas]{panel_from_personas()}} lets you select respondents and decide which
+past answers to show. See \link{anes_2024_personas} for sample records.
+
 \code{\link[=panel_instrument]{panel_instrument()}} combines survey items into an instrument.
 \code{\link[=conjoint_design]{conjoint_design()}} and \code{\link[=conjoint_instrument]{conjoint_instrument()}} create forced-choice
 conjoint tasks.
@@ -40,6 +45,11 @@ Useful links:
 }
 \author{
 \strong{Maintainer}: Ali Sanaei \email{sanaei@uchicago.edu} [copyright holder]
+
+Authors:
+\itemize{
+  \item Ali Sanaei \email{sanaei@uchicago.edu} [copyright holder]
+}
 
 }
 \keyword{internal}

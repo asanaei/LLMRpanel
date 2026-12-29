@@ -9,23 +9,23 @@ panel_benchmark(responses, benchmark, benchmark_name = "benchmark")
 \arguments{
 \item{responses}{A \code{\link[=panel_administer]{panel_administer()}} result.}
 
-\item{benchmark}{A data frame with \code{item_id}, \code{response}, and \code{share}
-columns. Shares must be numeric probabilities in \verb{[0, 1]} without
-missing values. The function raises an error when an item's share
-total differs from 1 by more than 0.01. Each item-response pair must
-occur once, and covered response labels must be offered options. An
-offered option that the benchmark omits for a covered item is taken as
-a known human share of zero, not as a missing value.}
+\item{benchmark}{A data frame with one row per \code{item_id} and \code{response}
+pair. Use the exact option labels. Each \code{share} must be a number
+between 0 and 1. Shares must sum to 1 within 0.01 for each item.
+The function assigns zero to omitted options on covered items.}
 
-\item{benchmark_name}{Name used to identify the benchmark in reports.}
+\item{benchmark_name}{Label for the benchmark in reports.}
 }
 \value{
 \code{responses} with its \code{benchmark} field populated.
 \itemize{
 \item \code{table} contains the panel share, human share, and their difference
-for each covered item-response pair.
-\item \code{nonresponse} contains execution-failure and nonresponse rates
-by item.
+for every offered option of each covered item. \code{deviation} equals
+\code{share_silicon} minus \code{share_human}. The mean absolute deviation
+includes options with zero shares in both groups.
+\item \code{nonresponse} contains rates of failed requests and nonresponse
+for each closed item. The nonresponse rate excludes failed requests
+and is \code{NA} if all requests failed.
 \item \code{items_covered} and \code{items_total} record closed-item coverage.
 \item \code{mean_abs_dev} and \code{max_dev} summarize absolute deviations.
 \item \code{benchmark_name} and \code{ts} identify the comparison and its time.
@@ -33,17 +33,15 @@ by item.
 }
 \description{
 Compares closed-item response shares with human benchmark shares.
-The comparison uses responses that parsed and were not reported as
-execution failures. It does not alter responses or adjust their shares.
+The comparison uses matched responses and excludes requests with
+\code{success = FALSE}.
 }
 \details{
-Without a benchmark, response shares describe the configured model
-under the supplied personas.
-
-The function refuses conjoint responses because profile assignments
-differ across personas. It also refuses a covered item when every
-execution failed. If executions occurred but no response parsed for
-an item, its panel shares and deviations are \code{NA}.
+The function rejects conjoint responses because profile assignments
+differ across personas. It also rejects a covered item when every
+request has \code{success = FALSE}. A covered item with no matched answers
+has \code{NA} for its panel shares and deviations. Both overall summaries
+are then \code{NA} too.
 }
 \examples{
 panel <- panel_from_margins(list(group = c(A = 1)), n = 4)
@@ -51,7 +49,7 @@ instrument <- panel_instrument(
   item_choice("fund", "Choose an investment.", c("transit", "roads")),
   randomize = character(0)
 )
-cfg <- LLMR::llm_config("groq", "example-model")
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 runner <- function(experiments, ...) {
   experiments$response_text <- "transit"
   experiments

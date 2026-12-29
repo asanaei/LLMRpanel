@@ -1,15 +1,7 @@
-# panel.R -----------------------------------------------------------------------
-# Persona panels from population margins, microdata rows, and persona data
-# frames. The package ships no population margins and no "default Americans":
-# you supply the margins (from ACS, ANES, CES, a census table) or the rows,
-# and what you supplied is what the report cites. Its one dataset,
-# anes_2024_personas, is 100 diversity-selected respondents with no weights.
-
-# Restrict a persona_frame to a subset of columns, preserving the contract
-# attributes (dictionary / demographic_fields / answer_fields) for the kept
-# columns.
+# Keep the dictionary and field groups aligned with the selected columns.
 .restrict_persona_frame <- function(frame, columns) {
-  keep <- intersect(columns, names(frame))
+  .check_fields(columns, names(frame), "columns")
+  keep <- unique(columns)
   out <- frame[, keep, drop = FALSE]
   dict <- attr(frame, "dictionary")
   if (!is.null(dict)) attr(out, "dictionary") <- dict[dict$handle %in% keep, , drop = FALSE]
@@ -17,16 +9,52 @@
   if (!is.null(df)) attr(out, "demographic_fields") <- intersect(df, keep)
   af <- attr(frame, "answer_fields")
   if (!is.null(af)) attr(out, "answer_fields") <- intersect(af, keep)
-  class(out) <- unique(c("persona_frame", setdiff(class(frame), "persona_frame")))
+  class(out) <- unique(c("llmrpanel_persona_frame", "persona_frame", class(frame)))
   out
 }
 
-# Base subsetting (`x[, j]`, `x[i, j]`, `subset()`) drops the attributes that
-# describe anes_2024_personas, after which its demographics would be rendered
-# as questionnaire answers under their raw handles. When `data` has no
-# dictionary and every column is a column of the package's copy, the
-# dictionary and demographic fields are taken back from that copy, with a
-# message.
+.check_fields <- function(fields, available, arg) {
+  unknown <- setdiff(fields, available)
+  if (!is.character(fields) || length(unknown) ||
+      (arg == "columns" && !length(fields))) {
+    bad <- if (length(unknown)) unknown else fields
+    abort(sprintf("`%s` contains %s. Select one or more column names from `data`.",
+                  arg, .show_value(bad)))
+  }
+}
+
+.check_margins <- function(margins, persona_template) {
+  if (!is.list(margins) || !length(margins) || is.null(names(margins)) ||
+      anyNA(names(margins)) || any(!nzchar(names(margins)))) {
+    abort("`margins` must be a named list of named probability vectors.")
+  }
+  .check_reserved_names(names(margins), "`margins`")
+  for (name in names(margins)) {
+    m <- margins[[name]]
+    if (is.null(names(m)) || anyNA(names(m)) || any(!nzchar(names(m)))) {
+      abort("Every margin must be a named probability vector.")
+    }
+    if (!is.numeric(m) || any(!is.finite(m)) || any(m < 0)) {
+      abort(sprintf("`margins` has %s for '%s'. Supply finite, nonnegative weights.",
+                    .show_value(m), name))
+    }
+    if (!is.finite(sum(m)) || sum(m) <= 0) {
+      abort(sprintf("Margin '%s' must have a positive, finite total weight.", name))
+    }
+  }
+  if (is.null(persona_template)) return(names(margins))
+  .check_item_text(persona_template, "persona_template")
+  keys <- .panel_template_keys(persona_template)
+  unknown <- setdiff(keys, names(margins))
+  if (length(unknown)) {
+    abort(sprintf("`persona_template` contains %s. Use names from `margins` inside braces.",
+                  paste0("{", unknown, "}", collapse = ", ")))
+  }
+  keys
+}
+
+# Base data-frame subsetting can drop the ANES dictionary. Matching column
+# names let the renderer recover question labels and recognize demographics.
 .panel_restore_dictionary <- function(data) {
   if (!is.null(attr(data, "dictionary"))) return(data)
   ref <- LLMRpanel::anes_2024_personas
@@ -35,14 +63,12 @@
   dict <- attr(ref, "dictionary")
   attr(data, "dictionary") <- dict[dict$handle %in% cols, , drop = FALSE]
   attr(data, "demographic_fields") <- intersect(attr(ref, "demographic_fields"), cols)
-  message(paste("`data` has lost the dictionary of anes_2024_personas (base subsetting",
-                "drops it); its question wording and demographic fields were taken from",
-                "the package's copy."))
+  message(paste("`data` has no dictionary. Using the question labels and",
+                "demographic fields from `anes_2024_personas` for matching columns."))
   data
 }
 
-# The panel constructors create `persona_id` and `persona`; an input column of
-# either name would be silently overwritten downstream. Abort early instead.
+# The panel reserves these names for its own ID and rendered text.
 .check_reserved_names <- function(nms, what) {
   bad <- intersect(c("persona_id", "persona"), nms)
   if (length(bad)) {
@@ -55,23 +81,21 @@
 
 #' Draw a persona panel from population margins
 #'
-#' Samples `n` personas with attributes drawn independently from the
-#' supplied margins, and renders each persona's text from a template.
-#' Attributes are sampled independently, so the result does not preserve their
-#' joint distribution. Use [panel_from_data()] to sample complete microdata
-#' rows.
+#' The function draws each attribute independently for `n` personas.
+#' Use [panel_from_data()] to keep observed combinations of attributes
+#' together. Set a seed before the draw to reproduce it.
 #'
-#' For a reproducible panel, set a seed before calling (the function never
-#' sets one itself).
-#'
-#' @param margins A named list; each element a named probability vector,
-#'   e.g. `list(age = c("18-34" = .3, "35-64" = .45, "65+" = .25))`.
-#'   Probabilities are renormalized if they do not sum to 1.
-#' @param n Panel size.
-#' @param persona_template Text with `{attribute}` placeholders rendered
-#'   per persona. `NULL` builds a plain "attribute: value" persona.
-#' @return A `silicon_panel`: a tibble with `persona_id`, one column per
-#'   attribute, and `persona` (the rendered text).
+#' @param margins A named list of named numeric vectors, such as
+#'   `list(age = c("18-34" = .3, "35-64" = .45, "65+" = .25))`.
+#'   The weights must be finite and nonnegative, with a positive finite
+#'   sum. The function divides each weight by the sum.
+#' @param n Panel size. Supply a positive whole number.
+#' @param persona_template Text with `{attribute}` placeholders filled in
+#'   for each persona. Each placeholder must name a margin. `NULL` builds a
+#'   plain "attribute: value" persona.
+#' @return A `silicon_panel` tibble with `persona_id`, one column per
+#'   attribute, and `persona` (the persona text). The `design` attribute
+#'   records the template and the field names it uses.
 #' @examples
 #' set.seed(110)
 #' panel <- panel_from_margins(
@@ -83,15 +107,9 @@
 #' panel
 #' @export
 panel_from_margins <- function(margins, n, persona_template = NULL) {
-  stopifnot(is.list(margins), length(margins) >= 1L, n >= 1L)
-  if (is.null(names(margins)) || any(!nzchar(names(margins)))) {
-    abort("`margins` must be a named list of named probability vectors.")
-  }
-  .check_reserved_names(names(margins), "`margins`")
+  .check_count(n, "n")
+  fields <- .check_margins(margins, persona_template)
   cols <- lapply(margins, function(m) {
-    if (is.null(names(m)) || any(!nzchar(names(m)))) {
-      abort("Every margin must be a *named* probability vector.")
-    }
     sample(names(m), n, replace = TRUE, prob = m / sum(m))
   })
   out <- tibble::as_tibble(cols)
@@ -105,43 +123,40 @@ panel_from_margins <- function(margins, n, persona_template = NULL) {
     }
   }, character(1))
   structure(out, class = c("silicon_panel", class(out)),
-            margins = margins, source = "margins")
+            margins = margins, source = "margins",
+            design = list(fields = fields, persona_template = persona_template))
 }
 
 #' Draw a persona panel from microdata rows
 #'
-#' Samples rows from a data frame with replacement, which preserves the
-#' joint distribution of the selected attributes, and renders each sampled
-#' row as a persona. This is the joint-distribution counterpart of
-#' [panel_from_margins()], which samples attributes independently. The
-#' margins the report cites are computed from the source data, one
-#' `prop.table(table())` per selected column over its values as the personas
-#' state them, so a missing-data label is not a category.
+#' The function samples whole rows with replacement. Each persona keeps
+#' the combination of values in one row. Set a seed to repeat the draw.
 #'
-#' Without a template, a plain data frame renders as "attribute: value" pairs,
-#' and a `persona_frame` (see [as_persona_frame()]) renders as background and
-#' stated answers, as [panel_from_personas()] does. Values are written as
-#' text by the rules under "Rendering of values" in [panel_from_personas()].
+#' The panel's `margins` attribute gives proportions in the source data
+#' for each selected column. The proportions exclude missing values and use
+#' sampling weights when supplied. [LLMR::report()] names the source and the
+#' fields shown. See [panel_from_personas()] for how the package converts
+#' values to text.
 #'
-#' For a reproducible panel, set a seed before calling (the function never
-#' sets one itself).
-#'
-#' @param data A data frame, one row per source case.
-#' @param n Panel size.
-#' @param persona_template Text with `{attribute}` placeholders rendered
-#'   per persona. `NULL` builds a plain "attribute: value" persona. A
-#'   placeholder whose value is left out as missing is filled with nothing,
-#'   and a placeholder may not name an identifier or the `weights` column.
+#' @param data A data frame with one row per source case.
+#' @param n Panel size. Supply a positive whole number.
+#' @param persona_template Text with `{attribute}` placeholders named for
+#'   columns in `columns`. Missing values leave blanks and trigger a warning.
+#'   Unknown names stay in braces and trigger a warning. The function rejects
+#'   placeholders for recognized identifiers, `ideology_score` and the named
+#'   weight column. With `NULL`, plain data frames give "attribute: value"
+#'   pairs. A frame from [as_persona_frame()] separates background from answers.
 #' @param columns Attribute columns to keep. Defaults to every column
-#'   except the `weights` column when one is given. Identifier columns are
-#'   kept in the panel but never rendered into the persona text.
+#'   except the `weights` column when one is given. The panel keeps identifier
+#'   columns but omits them from the persona text.
 #' @param weights Optional name of a single column of nonnegative sampling
-#'   weights (rows are drawn with probability proportional to it). The column
-#'   is never rendered into the persona text.
+#'   weights. Rows are drawn with probability proportional to their weights.
+#'   The weight column is omitted from the persona text.
 #' @inheritParams panel_from_personas
-#' @return A `silicon_panel`: a tibble with `persona_id`, the selected
-#'   attribute columns, and `persona`. Its `source_rows` attribute gives, for
-#'   each persona in `persona_id` order, the row of `data` it was drawn from.
+#' @return A `silicon_panel` tibble with `persona_id`, the selected
+#'   attribute columns, and `persona`. Its `source_rows` attribute gives the
+#'   source row in `data` for each persona in `persona_id` order.
+#'   The `design` attribute retains the sampling and rendering settings.
 #' @examples
 #' set.seed(110)
 #' src <- data.frame(
@@ -154,7 +169,8 @@ panel_from_margins <- function(margins, n, persona_template = NULL) {
 #' @export
 panel_from_data <- function(data, n, persona_template = NULL,
                             columns = NULL, weights = NULL, na_strings = NULL) {
-  stopifnot(is.data.frame(data), n >= 1L)
+  stopifnot(is.data.frame(data))
+  .check_count(n, "n")
   if (!nrow(data)) abort("`data` must contain at least one row.")
   if (!is.null(weights)) {
     stopifnot(is.character(weights), length(weights) == 1L)
@@ -168,13 +184,8 @@ panel_from_data <- function(data, n, persona_template = NULL,
   }
   if (is.null(columns)) {
     columns <- setdiff(names(data), weights %||% character(0))
-  } else {
-    stopifnot(is.character(columns))
-    if (length(setdiff(columns, names(data)))) {
-      abort("`columns` contains names not found in `data`.")
-    }
   }
-  if (!length(columns)) abort("`columns` must select at least one attribute column.")
+  .check_fields(columns, names(data), "columns")
   .check_reserved_names(columns, "`columns`")
   na <- .panel_check_na_strings(na_strings)
   weight_col <- weights %||% character(0)
@@ -190,11 +201,8 @@ panel_from_data <- function(data, n, persona_template = NULL,
     }
   }
 
-  # Rich rendering (question wording, demographics and answers apart) is
-  # opt-in: it applies only to a `persona_frame` without a template, so a plain
-  # data frame renders as "attribute: value" pairs. The persona text is drawn
-  # from the source row (which carries the contract), restricted to the
-  # selected `columns`.
+  # A persona frame supplies question labels and separates background from
+  # answers when there is no template.
   use_rich <- is.null(persona_template) && inherits(data, "persona_frame")
   if (use_rich) {
     src <- .restrict_persona_frame(data, columns)
@@ -240,11 +248,7 @@ panel_from_data <- function(data, n, persona_template = NULL,
   }
   out$persona <- .panel_texts(rendered)
   .panel_rendering_conditions(rendered, template = !is.null(persona_template))
-  # The cited margins are the source distribution the panel was drawn from,
-  # over the values as the personas would state them (missing-data labels are
-  # not categories). With sampling weights, that distribution is the WEIGHTED
-  # one; an unweighted prop.table(table(col)) would misreport the population
-  # the panel represents.
+  # Source margins use rendered categories and the weights used for sampling.
   margins <- lapply(stats::setNames(columns, columns), function(cl) {
     col <- .panel_decode_column(data[[cl]], na)
     if (is.null(prob)) {
@@ -256,123 +260,108 @@ panel_from_data <- function(data, n, persona_template = NULL,
     }
   })
   structure(out, class = c("silicon_panel", class(out)), margins = margins,
-            source = "microdata", source_rows = as.integer(idx))
+            source = "microdata", source_rows = as.integer(idx),
+            design = list(rendered = out$persona, fields = prepared$columns,
+                          missing = prepared$missing,
+                          rows = seq_len(nrow(data)), weights = as.vector(prob),
+                          weight_column = weights, sampled = TRUE, na_strings = na,
+                          persona_template = persona_template))
 }
 
 #' Draw a panel from a persona data frame
 #'
-#' Turns rows of a persona data frame (one respondent per row, demographics plus
-#' survey or attitude answers) into a `silicon_panel` whose personas can be
-#' administered survey items. It is built for frames following the LLMR persona
-#' contract, such as the bundled [anes_2024_personas]: the demographic fields
-#' are those that [LLMR::llm_persona_demographic_fields()] names, every other
-#' column is a stated answer, answers are shown under their question wording
-#' when the frame carries a dictionary or `questions` gives one, and each
-#' persona is rendered as a person to answer in character ("You are this
-#' person: ... On a questionnaire you gave these answers: ...").
+#' Each row supplies one person's background and past survey answers.
+#' [LLMR::llm_persona_demographic_fields()] identifies background fields.
+#' The remaining eligible columns supply answers unless the frame's
+#' `answer_fields` attribute limits them. The model sees each answer with
+#' the label in the dictionary's `question` column or the text you supply
+#' in `questions`. If a label is missing, the function warns and uses the
+#' column name.
 #'
-#' Unlike [panel_from_margins()] and [panel_from_data()], this constructor keeps
-#' each selected respondent's answers together. The `margins` attribute contains
-#' the demographic distribution of the selected rows, and the `source_rows`
-#' attribute gives, for each persona in `persona_id` order, the row of `data`
-#' it was drawn from. A persona can therefore be traced to its source record
-#' with `attr(panel, "source_rows")[panel$persona_id]`, which still holds after
-#' the panel's rows are subset.
-#'
-#' For a reproducible draw, set a seed before calling (the function never sets
-#' one itself).
+#' The `margins` attribute gives demographic proportions among the drawn
+#' personas. The constructor numbers personas from 1 in draw order.
+#' If you keep those `persona_id` values when you subset the panel, use
+#' `attr(panel, "source_rows")[panel$persona_id]` to find the source row
+#' for each remaining persona.
+#' The result of [panel_administer()] records source rows in panel order
+#' in `meta$source_rows`. Set a seed before sampling to repeat the draw.
 #'
 #' @section Rendering of values:
-#' Each value of a rendered field is written as text by these rules.
+#' * The package reads value labels from the `labels` attribute, including
+#'   those from `haven::read_dta()` and `haven::read_sav()`. It removes
+#'   code prefixes such as "1. " from "1. Male" and reads coded factor
+#'   levels and text such as "\[1\] 1. Male".
+#' * On a scale with labeled endpoints, an unlabeled value can appear as
+#'   "5 on a scale from 1 (Fewer services) to 7 (More services)".
+#'   A scale centered on zero can also have a labeled midpoint.
+#'   Outside a recognized scale, an unlabeled negative code in a labeled
+#'   numeric column triggers a warning and counts as missing. Other
+#'   unlabeled codes appear as numbers. The package warns about them
+#'   unless the column has at most one nonnegative substantive label or
+#'   only labels for bounds such as "Age 80 or older".
+#' * The package omits missing values and blank text. It respects SPSS
+#'   `na_values` and `na_range` on labeled columns. A label matching
+#'   `na_strings` counts as missing if its code is negative or at least
+#'   90, or if only filler words and annotations remain after the match.
+#'   For example, "Refused to answer" drops out and "I refused to answer
+#'   the door" stays. The package reports omissions by field and lists
+#'   up to eight fields per message.
+#' * Check warnings about negative labels outside centered scales and
+#'   labels exactly 80 characters long. A negative code may indicate
+#'   missing data, and a Stata label may have been cut short.
+#' * The model never sees `persona`, `ideology_score`, a column named by
+#'   `weights`, or recognized identifiers. These include columns labeled
+#'   as case or respondent IDs and columns with any of these names,
+#'   regardless of letter case.
+#'   `id`, `caseid`, `case_id`, `respondent_id`, `respid`, `resp_id`,
+#'   `persona_id`, `uid`, `record_id`, `row_id`, `responseid`, `response_id`,
+#'   `participant_id`, `participantid`, `subject_id`, `subjectid`, `user_id`,
+#'   `userid`, `prolific_pid`, `workerid`, `worker_id`, `caseno` and `qkey`.
+#'   Use `columns` to leave out other identifiers or analysis variables.
 #'
-#' * A labeled column, such as `haven::read_dta()` and `haven::read_sav()`
-#'   return, is decoded from its `labels` attribute; haven itself is not
-#'   needed. A labeled code is shown as its label without the code prefix
-#'   ("1. Male" becomes "Male"). A code without a label on a scale labeled only
-#'   at its ends is shown with the scale, as in "5 on a scale from 1 (Fewer
-#'   services) to 7 (More services)"; on a scale centered on zero the ends are
-#'   the labeled codes -m and m, even when its midpoint is labeled too. A
-#'   negative code without a label is left out as missing, with a warning. Any other code without a label is shown
-#'   as the code, with a warning, unless the column labels at most one
-#'   nonnegative code or only top and bottom codes ("80. Age 80 or older"), in
-#'   which case the column holds numbers and the value is shown as one.
-#'   Values that an SPSS file declares missing (`na_values`, `na_range`) are
-#'   left out.
-#' * A factor's levels are its labels. Levels as `haven::as_factor()` writes
-#'   them ("1. Fewer services", "\[1\] 1. Fewer services", and bare numbers
-#'   for unlabeled codes) are decoded by the rules above; a level without a
-#'   code prefix ("Refused" from a file whose labels carry none) counts as a
-#'   label whose code is unknown. A character column that mixes coded labels
-#'   with bare numbers, as `as.character(haven::as_factor())` writes it, is
-#'   decoded the same way. Code prefixes are removed from factor levels and
-#'   from character values.
-#' * `NA`, empty values, and missing-data labels are left out. A value or a
-#'   value label is one when it matches `na_strings` and either carries a
-#'   missing-data code (negative, or 90 and above: "-9 Refused", "998. Don't
-#'   know") or says nothing but the matched wording once codes, interviewer
-#'   markers, and asides in parentheses are set aside ("Refused to answer",
-#'   "Don't know (VOL)"),
-#'   as FocusGroup decides, so a free-text answer such as "I refused to answer
-#'   the door" is kept. A value with a
-#'   negative code prefix that does not match `na_strings` is shown, with a
-#'   warning, since many releases use negative codes for missing data; the
-#'   labels of negative codes on a scale centered on zero ("-3. Far left"
-#'   beside "3. Far right") draw none.
-#' * Numbers are written in full: 100000, not 1e+05.
-#' * A label exactly 80 characters long draws a warning. Stata files cut value
-#'   labels at 80 characters, and the ANES 2024 release has labels cut there.
-#' * Identifier columns (named, ignoring case, `id`, `caseid`, `case_id`,
-#'   `respondent_id`, `respid`, `resp_id`, `persona_id`, `uid`, `record_id`,
-#'   or `row_id`, or with a variable label that calls them a case or
-#'   respondent ID, as the ANES label of V240001 does), the column named by
-#'   `weights`, a column named `persona`, and `ideology_score` are never
-#'   rendered.
-#'
-#' The values left out as missing are reported in one message per call,
-#' naming each field and the number of personas whose text omits it. A stated
-#' answer shown under its column name, for want of a question wording, draws a
-#' warning.
-#'
-#' @param data A persona data frame, such as [anes_2024_personas]. Those 100
-#'   rows are diversity-selected United States respondents and carry no survey
-#'   weights, so they stand for no population.
-#' @param n Optional panel size. With `NULL`, every selected row is used; with a
-#'   number, rows are sampled (without replacement when `n` does not exceed the
-#'   pool, otherwise with replacement).
-#' @param rows Optional row selector: a numeric vector of whole-number row
-#'   positions, a logical vector with one entry per row, or a predicate
-#'   `function(df)` returning such a logical vector. Applied before sampling.
-#'   Character and factor selectors are refused, since a factor's codes are
-#'   not row positions.
-#' @param weights Optional survey weights for the draw: a column name in `data`,
-#'   or a numeric vector aligned to the selected rows. Used only when `n` is
-#'   given. `NULL` (default) draws uniformly. A weight column is never
-#'   rendered into the persona text.
-#' @param questions Optional named character vector of question texts keyed
-#'   by column name, as in
+#' @param data A data frame with one row per person, such as [anes_2024_personas].
+#' @param n Use `NULL` to keep the selected rows in order. With a positive whole
+#'   number, the function draws that many rows without replacement up to the
+#'   pool size. Above that size, it draws with replacement and warns.
+#' @param rows Select the pool before sampling. Supply whole row numbers,
+#'   a logical vector with one entry per row, or a function that takes
+#'   `data` and returns such a vector. The function warns and skips
+#'   missing logical values. Factors and character vectors cause an error.
+#' @param weights Supply a column name or a numeric vector aligned with
+#'   the selected rows. Weights must be finite and nonnegative with a
+#'   positive sum. `NULL` gives equal chances. Each draw uses weights in
+#'   proportion to their values among the rows available for that draw. Without
+#'   replacement, inclusion probabilities need not be proportional to
+#'   weights. At least `n` rows must then have positive weight.
+#'   The function warns when you supply weights and `n` equals the pool
+#'   size because the weights can affect only the order. It also warns
+#'   when you supply weights with `n = NULL` because it skips sampling.
+#' @param columns Character vector of fields to render. `NULL` uses all
+#'   eligible fields, including survey answers. Select demographic fields
+#'   alone to withhold prior answers. Row selection and sampling use the
+#'   full frame.
+#' @param questions Optional named character vector of question texts, with
+#'   column names as names, as in
 #'   `c(services = "Should the government provide fewer or more services?")`.
-#'   It takes precedence over the question in the frame's dictionary. Names
-#'   that are not columns of `data` draw a warning.
-#' @param na_strings Regular expressions, matched ignoring case against each
-#'   value and value label, that mark it as missing. `NULL` (the default) uses
-#'   the patterns of FocusGroup's `fg_default_na_strings()`, which match the
-#'   missing-data labels of the ANES and similar releases: "Inapplicable",
-#'   "Refused", "Don't know", "Not asked", "DK/RF", "No post-election
-#'   interview", "Insufficient partial, interview deleted", "RESTRICTED",
-#'   "Error", "Technical error", "Not reported", and the like. `character(0)`
-#'   treats no label as missing. Answers that use such words ("2. Refused to
-#'   take sides", "I keep missing the bus") are kept.
-#' @return A `silicon_panel`: a tibble with `persona_id`, the demographic
-#'   columns as the persona text gives them (`NA` where a value is left out),
-#'   and `persona`, with the attributes `margins`, `source`, and `source_rows`.
+#'   These texts take precedence over questions in the frame's dictionary.
+#'   The function warns about names that are not columns of `data`.
+#' @param na_strings Regular expressions for missing values. Matching
+#'   ignores case. The defaults include "Refused", "Don't know" and
+#'   "Not asked". Supply your own patterns to replace the defaults or
+#'   `character(0)` to turn off pattern matching.
+#' @return A `silicon_panel` tibble with `persona_id`, the demographic
+#'   columns as they appear in the persona text (`NA` where a value is left
+#'   out), and `persona`. The attributes `margins`, `source` and `source_rows`
+#'   describe the panel. `design` retains the sampling and rendering settings.
 #' @seealso [anes_2024_personas], [as_persona_frame()], [panel_administer()].
 #' @examples
 #' set.seed(110)
-#' panel <- panel_from_personas(anes_2024_personas, n = 8)
+#' people <- LLMRpanel::anes_2024_personas
+#' panel <- panel_from_personas(people, n = 8,
+#'                              columns = attr(people, "demographic_fields"))
 #' panel
 #'
-#' # A labeled column, as haven::read_dta() returns it, is decoded from its
-#' # labels: the unlabeled 5 is placed on its scale and -9 is left out.
+#' # The text places 5 on the scale and leaves out -9.
 #' survey <- data.frame(age = c("18-29", "65 or older", "30-49"))
 #' survey$services <- structure(c(1, 5, -9), labels = c(
 #'   "1. Government should provide many fewer services" = 1,
@@ -384,11 +373,11 @@ panel_from_data <- function(data, n, persona_template = NULL,
 #' @export
 panel_from_personas <- function(data, n = NULL, rows = NULL,
                                 weights = NULL, questions = NULL,
-                                na_strings = NULL) {
+                                na_strings = NULL, columns = NULL) {
   if (missing(data) || is.null(data)) {
     abort(paste(
       "`data` is required. For the bundled example personas pass",
-      "anes_2024_personas explicitly (100 diversity-selected United",
+      "LLMRpanel::anes_2024_personas explicitly (100 diversity-selected United",
       "States respondents, no survey weights, not representative)."))
   }
   stopifnot(is.data.frame(data))
@@ -429,7 +418,8 @@ panel_from_personas <- function(data, n = NULL, rows = NULL,
     if (!length(idx)) abort("`rows` selected no respondents.")
   }
 
-  # resolve weights to a probability vector over the SELECTED rows.
+  selected <- idx
+  if (!is.null(n)) .check_count(n, "n")
   prob <- NULL
   if (!is.null(weights) && is.null(n)) {
     cli::cli_warn(paste(
@@ -451,19 +441,28 @@ panel_from_personas <- function(data, n = NULL, rows = NULL,
       as.numeric(weights)
     }
     if (length(w) != length(idx)) abort("`weights` length must match the selected rows.")
-    if (anyNA(w) || any(w < 0)) {
-      abort("`weights` must be nonnegative with no NA; repair them rather than have them silently zeroed.")
+    if (any(!is.finite(w)) || any(w < 0)) {
+      abort("`weights` must be nonnegative with no NA or infinite values.")
     }
     if (sum(w) <= 0) abort("`weights` must have positive total weight.")
     prob <- w / sum(w)
   }
 
+  if (!is.null(columns)) data <- .restrict_persona_frame(data, columns)
   if (!is.null(n)) {
-    if (!is.numeric(n) || length(n) != 1L || is.na(n) || n < 1 || n != floor(n)) {
-      abort("`n` must be one whole number of at least 1.")
-    }
     n <- as.integer(n)
     pool <- length(idx)
+    if (!is.null(prob) && n <= pool && n > sum(prob > 0)) {
+      abort(sprintf(paste(
+        "`n` is %d but only %d selected rows have positive `weights`.",
+        "Reduce `n` or supply more positive weights."), n, sum(prob > 0)))
+    }
+    if (!is.null(prob) && n == pool) {
+      warning(sprintf(paste(
+        "`n` equals the pool size (%d). Sampling without replacement includes",
+        "every selected row. The weights can affect only the order."), pool),
+        call. = FALSE)
+    }
     if (n > pool) {
       warning(sprintf(paste0(
         "Drawing %d personas from %d distinct respondent(s) (~%.0f-fold ",
@@ -471,9 +470,7 @@ panel_from_personas <- function(data, n = NULL, rows = NULL,
         "or use panel_from_margins() for more distinct respondents."),
         n, pool, n / pool), call. = FALSE)
     }
-    # Draw positions, then index: sample() on a single number x would draw
-    # from 1:x instead of returning x. For two or more rows the draws and the
-    # random-number stream are identical to sample(idx, ...).
+    # Sample positions because sample() treats a single row number as a range.
     idx <- idx[sample.int(pool, n, replace = n > pool, prob = prob)]
   }
 
@@ -488,8 +485,7 @@ panel_from_personas <- function(data, n = NULL, rows = NULL,
   }
   .panel_wording_conditions(fields)
 
-  # The panel's demographic columns hold the values as the persona text gives
-  # them, so the cited margins count the categories the personas state.
+  # Compute margins from the same demographic labels the personas state.
   attrs <- tibble::as_tibble(lapply(stats::setNames(demo_cols, demo_cols), function(f) {
     as.character(.panel_decode_column(data[[f]], na))[idx]
   }), .rows = length(idx))
@@ -504,7 +500,30 @@ panel_from_personas <- function(data, n = NULL, rows = NULL,
 
   margins <- lapply(attrs[demo_cols], function(col) prop.table(table(col[!is.na(col)])))
   structure(out, class = c("silicon_panel", class(out)), margins = margins,
-            source = "personas", source_rows = as.integer(idx))
+            source = "personas", source_rows = as.integer(idx),
+            design = list(rendered = out$persona, fields = fields$field,
+                          missing = prepared$missing,
+                          rows = selected, weights = if (!is.null(prob)) w,
+                          weight_column = if (length(weight_col)) weight_col,
+                          sampled = !is.null(n), na_strings = na))
+}
+
+# Keep the constructor's source_rows indexed by the original IDs. Track
+# the positions of a row subset separately so users can relabel IDs.
+#' @export
+`[.silicon_panel` <- function(x, i, j, drop = FALSE, ...) {
+  out <- NextMethod("[")
+  design <- attr(x, "design")
+  dimensions <- nargs() - 1L - as.integer(!missing(drop))
+  if (dimensions == 2L && !missing(i) && inherits(out, "silicon_panel") &&
+      !is.null(design$rendered)) {
+    if (is.character(i)) i <- match(i, rownames(x))
+    index <- design$index %||% seq_len(nrow(x))
+    design$index <- index[i]
+    design$rendered <- design$rendered[i]
+    attr(out, "design") <- design
+  }
+  out
 }
 
 #' @export
@@ -522,6 +541,7 @@ as_tibble.silicon_panel <- function(x, ...) {
   attr(x, "margins") <- NULL
   attr(x, "source") <- NULL
   attr(x, "source_rows") <- NULL
+  attr(x, "design") <- NULL
   class(x) <- setdiff(class(x), "silicon_panel")
   tibble::as_tibble(x, ...)
 }

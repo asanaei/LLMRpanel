@@ -7,56 +7,31 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r, include = FALSE}
-RUN_LIVE <- FALSE
+```{r options, include = FALSE}
 knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
 ```
 
-LLMRpanel administers survey and experimental instruments to panels of
-language model personas. It can be used to pretest questions and pilot
-conjoint designs. Responses describe a configured model under the supplied
-personas.
+## Choose a design
 
-`panel_benchmark()` compares closed-item response shares with benchmark shares
-supplied by the user. It records deviations for the covered responses and
-nonresponse rates by item.
+A simulated panel can tell you whether a model favors the first option
+or struggles to answer a draft question. Its answers describe that model
+under the personas you give it. They cannot tell you how many residents
+support a policy. Even a close match to a human survey on one question
+says little about agreement on another.
 
-The examples use a deterministic response function through `.runner`.
-The live example runs only when `RUN_LIVE` is set to `TRUE`.
-
-## What silicon panels are for
-
-1. Instrument pretesting uses draft items to examine unmatched replies and
-   first-option sensitivity.
-
-2. Design piloting uses conjoint tasks to examine responses to recorded
-   profile assignments.
-
-3. Model measurement compares response distributions under different personas
-   or model configurations. Displayed option order can also be varied.
-
-## Panels and instruments
+Each request contains one persona and one item. The model sees no earlier
+answers, so a follow-up question needs to make sense on its own.
 
 ```{r setup}
 library(LLMRpanel)
-
-# Closed items receive the first displayed option. Open items receive a
-# fixed sentence.
-first_shown <- function(experiments, ...) {
-  experiments$response_text <- vapply(seq_len(nrow(experiments)), function(i) {
-    shown <- experiments$option_order[i]
-    if (is.na(shown)) "Because it reaches the most people."
-    else strsplit(shown, "|", fixed = TRUE)[[1]][1]
-  }, character(1))
-  experiments$success <- TRUE
-  experiments
-}
 ```
 
-`panel_from_margins()` samples attribute values from the supplied marginal
-distributions. `set.seed()` makes this draw reproducible.
+Use `panel_from_margins()` when you have separate tables for age and party.
+It draws the two attributes independently. If party varies with age and
+you have individual records, `panel_from_data()` keeps each person's
+values together by sampling rows with replacement.
 
-```{r panel, purl=FALSE}
+```{r panel}
 set.seed(110)
 panel <- panel_from_margins(
   list(
@@ -64,10 +39,37 @@ panel <- panel_from_margins(
     party = c(left = .45, right = .45, independent = .10)
   ),
   n = 12,
-  persona_template = "A {age} year old voter who leans {party}."
+  persona_template = "Age group: {age}. Party preference: {party}."
 )
 panel
+```
 
+For a survey with past answers, choose what the model sees before you
+ask it to predict an answer. The bundled ANES data contain 100 people
+chosen for variety. By default, `panel_from_personas()` includes up to
+105 attitude and vote fields. Use `columns` to withhold them.
+
+```{r fields}
+anes <- LLMRpanel::anes_2024_personas
+background <- panel_from_personas(
+  anes, rows = 1:3, columns = attr(anes, "demographic_fields")
+)
+background$persona[1]
+```
+
+With `n = NULL`, each selected row enters once. Supply `n` to draw from
+those rows. Sampling uses replacement only if `n` exceeds the pool size.
+Without replacement, weights affect each draw among the remaining rows.
+If you draw the whole pool, they can change only the order.
+
+## Write the questions
+
+The instrument shuffles choice options by default. It reverses a Likert
+scale half the time, but scores always count from 1 in the supplied order.
+Use `randomize = character(0)` to keep the order fixed. You can change
+the wording for closed items and keep the other sentences as they are.
+
+```{r instrument}
 instrument <- panel_instrument(list(
   item_likert("wk4", "A four-day work week would benefit society."),
   item_choice(
@@ -79,62 +81,77 @@ instrument <- panel_instrument(list(
     "why",
     "What should the city consider when choosing between public transit and road repair?"
   )
-))
+), prompt_templates = list(closed = "Give just one option as written."))
 instrument
+instrument$prompt_templates
 ```
 
-Margins are useful when targets are published as tables. When microdata is
-available, `panel_from_data()` is the joint distribution counterpart. It
-draws personas from observed rows and therefore preserves relationships
-among attributes rather than sampling each margin independently.
-`LLMR::report()` identifies whether a panel came from supplied margins,
-microdata rows, or supplied personas.
+## Check the first option
 
-`panel_administer()` sends each persona-item pair as an independent request.
-It returns a `panel_responses` object. Response rows are stored in `$data`;
-the panel and instrument are retained in separate fields.
+The offline runner always picks the first option and gives a fixed answer
+to the open question. It uses the labels in `option_order`. If a label
+contains a vertical bar, the record gives positions instead. For example,
+`2,1` means the second label came first. The runner uses `item_position`
+to find the original labels.
 
-The default instrument settings permute choice options for each request.
-A Likert scale retains its original order or is reversed, each with probability
-one-half. `option_order` records the displayed options. `item_position` records
-the item's fixed position in the instrument, rather than an order of exposure.
+```{r runner}
+first_shown <- function(experiments, items, ...) {
+  experiments$response_text <- vapply(seq_len(nrow(experiments)), function(i) {
+    shown <- experiments$option_order[i]
+    if (is.na(shown)) return("Consider how many people would benefit.")
+    if (grepl("|", shown, fixed = TRUE)) return(sub("[|].*", "", shown))
+    item <- items[[experiments$item_position[i]]]
+    item$options[as.integer(sub(",.*", "", shown))]
+  }, character(1))
+  experiments$success <- TRUE
+  experiments
+}
+```
 
-When comparing models, reset the seed before each administration to reproduce
-the same option assignments.
-
-```{r administer, purl=FALSE}
-cfg = LLMR::llm_config("groq", "openai/gpt-oss-20b", temperature = 0.8)
-cfg_qwen = LLMR::llm_config("groq", "qwen/qwen3-32b", temperature = 0.8)
-
+```{r administer}
+cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 set.seed(110)
-resp = panel_administer(panel, instrument, cfg, .runner = first_shown)
+resp <- panel_administer(panel, instrument, cfg, .runner = first_shown,
+                         items = instrument$items)
 resp
-resp$data
-panel_bias_audit(resp)
+head(resp$data[c("item_id", "option_order", "response_text", "response", "score")])
 LLMR::diagnostics(resp)
+```
 
-set.seed(110)   # the same assignments for the second model
-resp_qwen = panel_administer(panel, instrument, cfg_qwen,
-                             .runner = first_shown)
-panel_bias_audit(resp_qwen)
+The result starts as `NOT BENCHMARKED`. The audit in `LLMR::diagnostics()`
+counts failed requests separately from closed replies that did not match
+an option. Blank open answers become `NA`. The chi-squared test compares
+the answer with the first option shown. The example has too few responses
+for the test on either closed item. Read `order_test_note` when
+`order_effect_p` is missing.
+
+Reset the seed before each administration to compare models on the same
+assignments. Neither model receives a request in this example.
+
+```{r assignments}
+other <- LLMR::llm_config("groq", "openai/gpt-oss-120b")
+set.seed(110)
+second <- panel_administer(panel, instrument, other, .runner = first_shown,
+                           items = instrument$items)
+identical(resp$requests$messages, second$requests$messages)
 ```
 
 ## Compare responses with a benchmark
 
-`panel_benchmark()` compares valid model response shares with benchmark
-shares for matching item-response pairs. It also records benchmark coverage
-and item-level nonresponse in `$benchmark`. Before a benchmark is attached,
-response shares describe the configured model under the supplied personas,
-not a human population. `bench_fund` supplies shares for one closed item.
+The figures below are invented. The first table covers one of two
+closed items, so the result prints `PARTIALLY BENCHMARKED`. Use the exact
+option labels. The shares for each item must sum to 1 within 0.01.
+Omit an option only if you know its share is zero. Every offered option
+of a covered item counts toward the mean absolute deviation.
 
-```{r benchmark_partial, purl=FALSE}
-bench_fund = data.frame(
+```{r benchmark_partial}
+bench_fund <- data.frame(
   item_id = rep("fund", 2),
   response = c("public transit", "road repair"),
   share = c(0.41, 0.59)
 )
 
-resp_partial = panel_benchmark(
+resp_partial <- panel_benchmark(
   resp,
   bench_fund,
   benchmark_name = "toy city survey"
@@ -142,11 +159,10 @@ resp_partial = panel_benchmark(
 resp_partial
 ```
 
-`bench_fund` covers one of the instrument's two closed items. `bench_all`
-adds shares for `wk4` and covers both.
+Adding shares for `wk4` completes the comparison.
 
-```{r benchmark_full, purl=FALSE}
-bench_all = rbind(
+```{r benchmark_full}
+bench_all <- rbind(
   bench_fund,
   data.frame(
     item_id = rep("wk4", 5),
@@ -161,31 +177,32 @@ bench_all = rbind(
   )
 )
 
-resp = panel_benchmark(
+resp <- panel_benchmark(
   resp,
   bench_all,
   benchmark_name = "toy city survey"
 )
 resp
-LLMR::report(resp)
+resp$benchmark$table
 resp$benchmark$nonresponse
 ```
 
-`resp$benchmark$nonresponse` gives the missing response proportion for each
-closed item. The comparison shares use nonmissing responses as their
-denominator.
+The full comparison prints `BENCHMARKED`. The table subtracts each human
+share from the panel share among valid answers. The nonresponse rate
+counts missing answers among requests that did not report failure.
+If every request for a covered item fails, the comparison stops. If
+none of the replies match, that item's panel shares and the overall
+mean absolute deviation are `NA`.
 
 ## Conjoint designs
 
-`conjoint_design()` uses R's random-number generator to construct a classed
-design list. Its `$profiles` field contains the initial profile table, and its
-`$attributes` field contains the attribute universe. `panel_administer()` draws
-the profiles each respondent sees. Set a seed before administration to
-reproduce those respondent-level draws.
+Each persona chooses between two products in each of four tasks.
+The design shows sample profiles. The actual draws happen separately
+for each persona during administration.
 
-```{r conjoint_design, purl=FALSE}
+```{r conjoint_design}
 set.seed(110)
-design = conjoint_design(
+design <- conjoint_design(
   list(
     price = c("low", "high"),
     origin = c("domestic", "imported")
@@ -197,57 +214,61 @@ design$profiles
 design$attributes
 ```
 
-`conjoint_design()` attempts to use distinct profiles within each task in
-`$profiles` and warns when the attribute space cannot supply them.
-`conjoint_instrument()` creates one forced-choice item per task. Administration
-renders a fresh draw for each respondent and records it with the response.
-`conjoint_amce()` estimates from those recorded profiles relative to a
-reference level for each attribute and calculates standard errors clustered by
-persona. The reference is the first level, in the design's order, that appears
-in the estimation data.
+The design warns if a task still has duplicate profiles after 25 retries.
+Set the seed before administration to reproduce the profiles in
+`cj$data$profiles`.
 
-```{r conjoint_amce, purl=FALSE}
-cj_instr = conjoint_instrument(design, "Which product would you buy?")
+```{r conjoint_amce}
+cj_instr <- conjoint_instrument(design, "Which product would you buy?")
 set.seed(110)
-cj = panel_administer(panel, cj_instr, cfg, .runner = first_shown)
-conjoint_amce(cj)
+cj <- panel_administer(panel, cj_instr, cfg, .runner = first_shown,
+                      items = cj_instr$items)
+cj$data$profiles[[1]]
+amce <- conjoint_amce(cj)
+amce
+attr(amce, "reference")
 ```
 
-`conjoint_amce()` returns a classed result with one row for each observed
-attribute level. Reference levels have estimate 0 and missing standard errors.
-Other rows contain the estimated contrast and 95 percent interval. Run counts
-remain in separate columns. The printed header names the reference levels,
-which are also in `attr(amce, "reference")`, and gives the number of personas
-whose responses entered the estimate, the clusters for the standard errors.
-When every profile showing an attribute's first level is lost, for instance
-because those executions failed, the next level present becomes the reference
-and a warning names it.
+An average marginal component effect estimates how much the probability
+of choosing a profile changes relative to a reference level. Here the
+runner ignores price and origin, so any differences reflect the random
+assignments. The 95 percent intervals use standard errors clustered by
+persona. The header counts all personas and reports how many contributed
+usable answers.
 
-## A live administration
+The first declared level present in the usable profiles is the reference.
+Its estimate is zero and its standard error is `NA`. A warning names
+absent levels and any change of reference.
 
-The identical call against a live provider drops the `.runner` argument.
-This chunk runs only when `RUN_LIVE` is set to `TRUE` in the setup chunk.
+## Run with a model
 
-```{r live, eval = RUN_LIVE, purl=FALSE}
-resp_live = panel_administer(panel, instrument, cfg)
-resp_live
+Omit the runner and its `items` argument to use LLMR. The survey schedules
+36 requests. The code below needs a provider key and may incur charges.
+
+```{r live, eval = FALSE, purl = FALSE}
+set.seed(110)
+resp_live <- panel_administer(panel, instrument, cfg)
+LLMR::report(resp_live)
 ```
 
-## Request counts and model choice
+The report names the fields shown, the models the provider reported and
+any settings LLMR dropped. The offline result also lets you inspect the
+first request and trace its wording.
 
-`panel_administer()` makes one request per persona-item pair. Option
-randomization does not add requests. Provider prices and prompt and response
-lengths determine cost. A versioned local model can support later reruns when
-hosted endpoints change. The `$data` field retains `response_text`,
-`response_id`, `success`, `model`, and `provider`, including when a reply cannot
-be matched to a closed-item option. `finish_reason` is retained when the runner
-supplies it.
+```{r record}
+resp$requests$messages[[1]]
+resp$meta$prompt_templates
+LLMR::report(resp)
+```
 
-## Relations
+Keep the result private. Its `requests` table contains the messages sent
+for each persona. In request order, `meta$served_models` identifies the
+models that answered, `meta$adjustments` lists changes to the settings
+and `meta$reused` flags replies read from a log. The offline runner
+leaves those fields unknown.
 
-[LLMR](https://asanaei.github.io/LLMR/) supplies provider configuration and
-execution. [LLMRcontent](https://asanaei.github.io/LLMRcontent/) provides
-codebook-based text annotation and validation.
-[LLMRagent](https://asanaei.github.io/LLMRagent/) provides agent experiments.
-[LLMRpanel](https://asanaei.github.io/LLMRpanel/) contains panel constructors,
-instruments, administration, and response summaries.
+For a point-and-click pilot, open `run_panel_studio()`. The studio starts
+with demographics alone for ANES. Repetitions keep the same assignments
+and test the first option separately. Stop keeps completed rows.
+Unzip the download and run `source("rebuild.R")` in that folder to
+rebuild the tables from the saved answers.

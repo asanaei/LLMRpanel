@@ -11,35 +11,30 @@ conjoint_amce(responses)
 \code{\link[=conjoint_instrument]{conjoint_instrument()}}.}
 }
 \value{
-A \code{conjoint_amce} tibble: \code{attribute}, \code{level}, \code{estimate}, \code{std_error},
-\code{ci_lo}, \code{ci_hi}. Reference levels appear with estimate 0 and
-\code{std_error = NA}, so the table feeds the familiar conjoint plot directly.
-The ordinary columns \code{n_profiles}, \code{n_respondents}, \code{n_dropped_na}, and
-\code{n_execution_failures} record the profile rows used, the respondents
-administered (including those whose responses failed), missing task
-responses dropped, and failed executions. The attribute \code{reference} is a
-character vector naming each attribute's reference level, and
-\code{n_clusters} is the number of personas with at least one estimated
-response, the clusters behind the standard errors.
+A \code{conjoint_amce} tibble with \code{attribute}, \code{level}, \code{estimate},
+\code{std_error}, \code{ci_lo}, \code{ci_hi}. Reference levels appear with estimate 0 and
+\code{std_error = NA}. Their interval limits are also \code{NA}.
+\code{n_profiles} counts profile rows in the regression. \code{n_respondents}
+counts personas with a recorded task row, including failed requests.
+\code{n_dropped_na} counts tasks with no matched choice, excluding failed
+requests. \code{n_execution_failures} counts failed requests.
+The \code{reference} attribute names each attribute's reference level.
+The \code{n_clusters} attribute counts personas with at least one matched
+choice used in the regression.
 }
 \description{
-Average marginal component effects from a \code{\link[=conjoint_instrument]{conjoint_instrument()}}
-administration: one OLS regression of profile choice on
-treatment-coded dummies for all attributes simultaneously, with CR1
-cluster-robust standard errors clustered by persona and 95\% intervals
-on the t distribution with G - 1 degrees of freedom (G personas).
-Under uniform, independent profile randomization this is the standard
-AMCE estimator. The regression uses the respondent-level profiles recorded
-during administration, not the profiles in the initial design table.
+The function estimates average marginal component effects from the
+profiles recorded during administration. It fits one linear regression
+of profile choice on indicators for the observed attribute levels.
+It clusters standard errors by persona and applies the CR1 correction.
+The 95 percent intervals use a t distribution with one fewer degree
+of freedom than the number of personas with usable responses.
 }
 \details{
-Each attribute's effects are relative to its reference level: the first
-level, in the design's order, that appears in the estimation data. That is
-the first declared level unless every profile showing it was lost, for
-example because the executions that drew it failed or their replies did not
-parse. A warning names the attribute and the level that took its place when
-this happens, and also names any other declared level that is absent and so
-has no row in the table.
+Each attribute's reference is its first level in design order among
+usable profiles. A level can be absent because no one drew it or because
+all tasks showing it failed or lacked a matching reply. A warning names
+absent levels and any replacement reference.
 }
 \examples{
 set.seed(110)
@@ -50,8 +45,7 @@ design <- conjoint_design(
 instrument <- conjoint_instrument(design)
 cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 
-# A synthetic respondent who always takes the red profile: the AMCE for red
-# is recovered, and cost is flat.
+# Pick Profile 1 if it is red and Profile 2 otherwise.
 prefers_red <- function(experiments, ...) {
   shown <- vapply(experiments$messages, `[[`, "", "user")
   first <- sub("Profile 2.*", "", shown)

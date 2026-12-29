@@ -1,51 +1,48 @@
-# administer.R --------------------------------------------------------------------
-# Administration sends one independent request per persona-item pair and
-# records the displayed option order with the response.
-
 #' Administer an instrument to a panel
 #'
-#' Creates one independent request for each persona-item pair. The persona
-#' is placed in the system message, and the item and its options are placed
-#' in the user message.
-#'
-#' Closed-item replies are matched to the offered options. Unmatched
-#' replies receive `NA`. Open-item replies retain their text with
-#' surrounding whitespace removed.
+#' Each request puts the persona in the system message and one item
+#' in the user message. The user message includes any response options.
+#' [panel_items] describes how the package matches replies. The function
+#' sets `response` to `NA` for a failed request and keeps any text the
+#' runner returns in `response_text`.
 #'
 #' @param panel A result from [panel_from_margins()], [panel_from_data()],
 #'   or [panel_from_personas()].
 #' @param instrument A [panel_instrument()] object.
 #' @param config An `LLMR::llm_config()` for a generative model.
-#' @param max_calls Maximum planned request count before confirmation is
-#'   required. The default is 5000.
+#' @param max_calls Maximum number of planned requests before confirmation
+#'   is required. The default is 5000.
 #' @param confirm Set `TRUE` to proceed when the request count exceeds
 #'   `max_calls`.
-#' @param price_table,tokens_per_call Optional inputs for a preflight cost
-#'   calculation. Supply both. `price_table` uses the [LLMR::llm_usage()]
-#'   format, with `model`, `input`, and `output` columns and prices per
-#'   million tokens. A single `tokens_per_call` value gives a total priced
-#'   over the possible input-output allocation. Two values, `c(input,
-#'   output)`, specify the allocation. The package supplies neither prices
-#'   nor estimated token counts.
+#' @param price_table,tokens_per_call Supply both to estimate cost before
+#'   sending requests. Use a table with `model`, `input` and `output` columns
+#'   and prices per million tokens. Give `tokens_per_call` as
+#'   `c(input, output)` for a single estimate or as a total for a range
+#'   from the cheaper rate to the more expensive one. A one-row table
+#'   applies to any model. A message flags a name mismatch.
 #' @param .runner Optional function `(experiments, ...)` for offline or
 #'   external execution. It receives a data frame with `config` and
 #'   `messages` list-columns and returns the experiment rows with
 #'   `request_id` and `response_text`. Each submitted request identifier
 #'   must occur once. Returned rows may be reordered. The default uses
-#'   [LLMR::call_llm_par()].
+#'   [LLMR::call_llm_par()]. Keep its `response` list-column to record
+#'   which model answered and how LLMR changed the settings.
 #' @param ... Passed to the runner.
 #' @return A `panel_responses` object.
 #'
 #'   - `data` contains one row per persona-item pair. Its identifiers are
 #'     `persona_id`, `item_id`, and `type`.
 #'   - `item_position` is the item's fixed, 1-based instrument position.
-#'     `option_order` records displayed options separated by `|`.
+#'     `option_order` records displayed options separated by `|`. If an
+#'     option contains `|`, the record gives the positions in the supplied
+#'     option vector, separated by commas. For example, `2,1` means the
+#'     second option appeared first.
 #'   - `response` contains the matched option or open-item text. `score`
 #'     gives the 1-based position on a Likert item's supplied scale.
-#'   - Execution columns retain `response_text`, `response_id`, `success`,
-#'     `error_message`, `finish_reason`, `model`, and `provider`.
-#'     Request hashes, model versions, and creation times are retained
-#'     when supplied by the runner.
+#'   - `response_text`, `response_id`, `success`, `error_message`,
+#'     `finish_reason`, `model`, and `provider` record execution details.
+#'     `response_id` links the row to the provider's record. The object
+#'     keeps model versions and creation times when the runner supplies them.
 #'   - Conjoint administrations include recorded profile draws in a
 #'     `profiles` list-column.
 #'   - `panel` and `instrument` retain the supplied study objects.
@@ -53,14 +50,42 @@
 #'   - `usage` retains available token or duration records and their
 #'     execution identifiers. It is `NULL` when no usage fields were
 #'     returned.
+#'   - `requests` lists requests in submission order. Its `messages` column
+#'     includes the rendered persona. The table omits the configuration.
+#'   - `meta` records the declared model and selected generation settings, the
+#'     sentences in `prompt_templates`, the fields shown, and the sampling
+#'     details. `rows` lists the row numbers in the sampling pool.
+#'     `source_rows` gives the source row number for each persona in panel order.
+#'     The function warns and records `NA` when it cannot trace a persona
+#'     to its source row.
+#'     `weights` records the supplied values in pool order when used.
+#'     The metadata also records the missing value patterns, start time and
+#'     versions of R and the packages. The record omits credentials and
+#'     transport settings. `meta$settings$hooks` lists the names of any
+#'     functions supplied in [LLMR::llm_config()] to change the HTTP request
+#'     (`req_builder`), request body (`request_modifier`) or reply
+#'     (`response_modifier`).
+#'   - `meta$served_models` gives the model IDs the provider reported in
+#'     request order. `meta$reused` marks replies read from a log.
+#'     Each entry in `meta$adjustments` holds the table of changes from
+#'     [LLMR::call_llm()]. An empty table means LLMR made no changes.
+#'     `NA` marks missing records.
 #' @details
-#' Requests do not contain earlier items or responses. Instrument position
-#' therefore does not describe an order of exposure.
+#' Each row of `panel` needs nonempty persona text and a unique `persona_id`.
+#'
+#' Each request presents one item on its own. Instrument position gives
+#' the item's place in the supplied instrument.
 #'
 #' With `"option_order"` randomization, choice options are permuted for
 #' each request. Likert scales retain their supplied order or are reversed,
 #' each with probability one-half. Likert scores always use the supplied
 #' scale order.
+#'
+#' To keep every model call with its full reply, call
+#' `LLMR::llm_log_enable("study.jsonl")` before you administer the
+#' instrument. [LLMR::llm_log_read()] opens the file as a data frame. With
+#' `reuse = TRUE`, a second run with the same seed takes the replies it
+#' finds in the file and sends only the rest.
 #' @examples
 #' set.seed(110)
 #' panel <- panel_from_margins(
@@ -69,7 +94,7 @@
 #' instrument <- panel_instrument(
 #'   item_likert("wk4", "A four-day work week would benefit society.")
 #' )
-#' cfg <- LLMR::llm_config("groq", "example-model")
+#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' runner <- function(experiments, ...) {
 #'   experiments$response_text <- "agree"
 #'   experiments
@@ -82,21 +107,21 @@
 panel_administer <- function(panel, instrument, config, max_calls = 5000L,
                              confirm = FALSE, price_table = NULL,
                              tokens_per_call = NULL, .runner = NULL, ...) {
-  stopifnot(inherits(panel, "silicon_panel"),
-            inherits(instrument, "panel_instrument"))
-  if (!inherits(config, "llm_config")) {
-    abort("`config` must be an LLMR::llm_config().")
-  }
-  runner <- .runner %||% function(experiments, ...) {
-    LLMR::call_llm_par(experiments, ..., .request_hash = TRUE)
-  }
-
+  runner <- .runner %||% LLMR::call_llm_par
   exps <- .panel_build_grid(panel, instrument, config)
   .panel_preflight(nrow(exps), max_calls, confirm, price_table, tokens_per_call,
                    model = config$model)
 
+  meta <- .panel_meta(panel, instrument, config)
   res <- runner(exps, ...)
-  stopifnot(is.data.frame(res), "response_text" %in% names(res))
+  out <- .panel_align_grid(exps, res)
+  .panel_parse_responses(out, instrument, panel, meta)
+}
+
+.panel_align_grid <- function(exps, res) {
+  if (!is.data.frame(res) || !"response_text" %in% names(res)) {
+    abort("`.runner` returned no `response_text` column. Return a data frame with one reply per request.")
+  }
   returned_ids <- if ("request_id" %in% names(res)) {
     as.character(res$request_id)
   } else {
@@ -111,30 +136,121 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
       "with each id appearing once."))
   }
   res <- res[match(exps$request_id, returned_ids), , drop = FALSE]
-  # The grid is the experimental record: a runner may supply responses and
-  # provider diagnostics, never rewrite assignments (persona, item, shown
-  # order, drawn profiles).
+  # Keep the submitted assignments even if the runner returns other values.
   out <- exps
   for (nm in intersect(names(res), .panel_response_fields)) {
     out[[nm]] <- res[[nm]]
   }
-  .panel_parse_responses(out, instrument, panel)
+  out
 }
 
-# Response and provenance columns a runner may contribute; everything else in
-# the returned frame is ignored in favor of the submitted grid.
 .panel_response_fields <- c(
-  "response_text", "response_id", "success", "error_message",
-  "finish_reason", "model_version", "request_hash",
+  "response_text", "response_id", "response", "success", "error_message",
+  "finish_reason", "model_version",
   "sent_tokens", "rec_tokens", "total_tokens", "reasoning_tokens",
   "cached_tokens", "duration", "duration_s", "created_at",
   "status_code", "error_code")
 
-# --- internal: grid build, response parse, and preflight (shared) ----------
-# Build the persona x item experiment grid. Each row carries the metadata needed
-# to parse a response back (persona_id, item_id, type, option_order) plus a stable
-# `request_id` used to realign asynchronous (batch) results by id, never by order.
+.check_panel <- function(panel) {
+  if (!inherits(panel, "silicon_panel") || !nrow(panel)) {
+    abort("`panel` must be a silicon_panel with at least one persona.")
+  }
+  ids <- panel[["persona_id"]]
+  if (is.null(ids) || anyNA(ids) || anyDuplicated(ids)) {
+    bad <- unique(ids[is.na(ids) | duplicated(ids)])
+    abort(sprintf("`panel$persona_id` has missing or repeated values (%s). Give each persona a unique ID.",
+                  .show_value(bad)))
+  }
+  text <- panel[["persona"]]
+  if (is.null(text)) abort("`panel$persona` is NULL. Supply a column of persona text.")
+  empty <- is.na(text) | !nzchar(trimws(text, whitespace = "[\\h\\v]"))
+  if (any(empty)) {
+    abort(sprintf(paste(
+      "`panel$persona` has missing or empty text (%s) for persona_id %s.",
+      "Supply persona text or remove those rows."),
+      .show_value(unique(text[empty])), .show_value(ids[empty])))
+  }
+}
+
+.panel_meta <- function(panel, instrument, config) {
+  params <- config$model_params
+  generation <- c("temperature", "top_p", "top_k", "seed", "max_tokens",
+                  "max_completion_tokens", "max_output_tokens", "stop",
+                  "stop_sequences", "frequency_penalty", "presence_penalty",
+                  "reasoning_effort", "thinking", "thinking_budget",
+                  "include_thoughts", "logprobs", "top_logprobs", "n",
+                  "verbosity", "min_p", "repeat_penalty", "repetition_penalty",
+                  "response_format", "json_schema", "response_schema",
+                  "response_json_schema", "response_mime_type", "tools", "tool_choice")
+  # Structured settings may contain nested lists. Keep plain data without
+  # copying executable objects, custom attributes or authentication fields.
+  setting <- function(x) {
+    if (is.object(x) || !typeof(x) %in% c("list", "logical", "integer", "double", "character")) {
+      return(NULL)
+    }
+    keys <- names(x)
+    attributes(x) <- NULL
+    if (!is.null(keys)) {
+      names(x) <- keys
+      sensitive <- grepl(paste0(
+        "authorization|authentication|^auth$|credential|secret|password|passwd|",
+        "token$|key$|header|cookie|api_url|base_url"), keys, ignore.case = TRUE)
+      x <- x[!sensitive]
+    }
+    if (is.list(x)) x <- Filter(Negate(is.null), lapply(x, setting))
+    x
+  }
+  declared <- params[intersect(names(params), generation)]
+  declared <- Filter(Negate(is.null), lapply(declared, setting))
+  hooks <- intersect(names(params), c("req_builder", "request_modifier", "response_modifier"))
+  design <- attr(panel, "design")
+  source_rows <- attr(panel, "source_rows")
+  if (!is.null(source_rows) || !is.null(design$rendered) ||
+      isTRUE(attr(panel, "source") %in% c("microdata", "personas"))) {
+    index <- design$index %||% seq_along(source_rows)
+    source_rows <- source_rows[index]
+    rendered <- design$rendered
+    if (is.null(rendered) || length(source_rows) != length(rendered)) {
+      source_rows <- rep(NA_integer_, nrow(panel))
+    } else if (!identical(panel$persona, rendered)) {
+      # Some table operations copy attributes without subsetting them.
+      # A text shared by different source rows cannot identify the draw.
+      distinct <- unique(data.frame(rendered, source_rows))
+      ambiguous <- distinct$rendered[duplicated(distinct$rendered)]
+      source_rows <- source_rows[match(panel$persona, rendered)]
+      source_rows[panel$persona %in% ambiguous] <- NA_integer_
+    }
+    if (anyNA(source_rows)) {
+      warning(sprintf(paste(
+        "Cannot trace %d persona(s) to source rows. Their source rows are NA.",
+        "Rebuild the panel from the source data to recover the field record."),
+        sum(is.na(source_rows))), call. = FALSE)
+    }
+  }
+  list(format_version = 1L, time = format(Sys.time(), "%Y-%m-%dT%H:%M:%S%z"),
+       versions = c(R = as.character(getRversion()),
+                    LLMR = as.character(getNamespaceVersion("LLMR")),
+                    LLMRpanel = as.character(getNamespaceVersion("LLMRpanel"))),
+       settings = list(provider = as.character(config$provider),
+                       model = as.character(config$model), model_params = declared,
+                       no_change = config$no_change, hooks = hooks),
+       prompt_templates = instrument$prompt_templates %||% .panel_sentences,
+       randomize = instrument$randomize, persona_template = design$persona_template,
+       fields = design$fields, rows = design$rows,
+       source_rows = source_rows,
+       weights = design$weights, weight_column = design$weight_column,
+       sampled = design$sampled, na_strings = design$na_strings)
+}
+
+# Request IDs link batch replies to their assignments when replies arrive
+# out of order.
 .panel_build_grid <- function(panel, instrument, config) {
+  .check_panel(panel)
+  stopifnot(inherits(instrument, "panel_instrument"))
+  if (!inherits(config, "llm_config")) {
+    abort("`config` must be an LLMR::llm_config().")
+  }
+  sentences <- instrument$prompt_templates %||% .panel_sentences
   rows <- list()
   has_conjoint <- any(vapply(instrument$items, function(item) {
     !is.null(item$conjoint)
@@ -161,8 +277,7 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
       }
       opts <- it$options
       if (!is.null(opts) && "option_order" %in% instrument$randomize) {
-        # An ordered scale has two readable presentations; a nominal choice
-        # set has k!. Reverse the one, permute the other.
+        # Reversal preserves the sequence of points along a Likert scale.
         opts <- if (identical(it$type, "likert")) {
           if (sample.int(2L, 1L) == 2L) rev(opts) else opts
         } else {
@@ -170,12 +285,9 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
         }
       }
       sys <- paste(
-        "You are answering a survey strictly in character as the following",
-        "person, with their views, not yours.",
+        sentences$system,
         sprintf("PERSONA: %s", panel$persona[p]),
-        if (!is.null(opts))
-          "Reply with exactly one of the listed options, nothing else."
-        else "Answer briefly, in character.",
+        if (is.null(opts)) sentences$open else sentences$closed,
         sep = "\n")
       usr <- if (is.null(opts)) item_text else
         paste0(item_text, "\nOptions: ", paste(opts, collapse = " | "))
@@ -183,8 +295,13 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
         persona_id = panel$persona_id[p],
         item_id = it$id, type = it$type,
         item_position = j,
-        option_order = if (is.null(opts)) NA_character_
-                       else paste(opts, collapse = "|"),
+        option_order = if (is.null(opts)) {
+          NA_character_
+        } else if (any(grepl("|", opts, fixed = TRUE))) {
+          paste(match(opts, it$options), collapse = ",")
+        } else {
+          paste(opts, collapse = "|")
+        },
         model = as.character(config$model),
         provider = as.character(config$provider),
         config = list(config),
@@ -198,12 +315,40 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
   exps
 }
 
-# Parse a results frame (`res`, carrying the grid metadata columns + a
-# `response_text` column) into a `panel_responses`. Shared by the parallel and
-# batch paths so they produce byte-identical output. Token counts and per-call
-# duration present on `res` are retained in the usage field.
-.panel_parse_responses <- function(res, instrument, panel) {
+.panel_parse_responses <- function(res, instrument, panel, meta) {
   stopifnot(is.data.frame(res), "response_text" %in% names(res))
+  grid <- c("run", "persona_id", "item_id", "type", "item_position",
+            "option_order", "model", "provider", "messages", "profiles", "request_id")
+  requests <- tibble::as_tibble(res[, intersect(grid, names(res)), drop = FALSE])
+
+  # Keep the call record in grid order before replacing response with the
+  # matched answer. Only replies read from a log carry LLMR's reuse flag.
+  replies <- res[["response"]]
+  if (!is.list(replies)) replies <- vector("list", nrow(res))
+  meta$served_models <- as.character(meta$served_models %||% res[["model_version"]] %||%
+                                      rep(NA_character_, nrow(res)))
+  meta$adjustments <- meta$adjustments %||% rep(list(NA), nrow(res))
+  meta$reused <- meta$reused %||% rep(NA, nrow(res))
+  for (i in seq_along(replies)) {
+    reply <- replies[[i]]
+    if (is.null(meta$adjustments[[i]])) meta$adjustments[[i]] <- NA
+    if (!is.list(reply)) next
+    meta$served_models[i] <- reply$model_version %||% meta$served_models[i]
+    meta$adjustments[[i]] <- reply$adjustments %||% meta$adjustments[[i]]
+    meta$reused[i] <- reply$reused %||% if (inherits(reply, "llmr_response")) FALSE else NA
+  }
+  meta$served_models[!nzchar(meta$served_models)] <- NA_character_
+  # Only the submitted part of a stopped run contributes fields.
+  missing <- attr(panel, "design")$missing
+  if (length(missing)) {
+    rows <- meta$source_rows[panel$persona_id %in% res$persona_id]
+    if (anyNA(rows)) {
+      meta$fields <- NA_character_
+    } else {
+      absent <- vapply(missing, function(index) all(rows %in% index), logical(1))
+      meta$fields <- meta$fields[!absent]
+    }
+  }
   res$response_text <- as.character(res$response_text)
   if (!"response_id" %in% names(res)) res$response_id <- NA_character_
   if (!"success" %in% names(res)) res$success <- NA
@@ -224,7 +369,11 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
     it <- item_index[[res$item_id[i]]]
     raw <- res$response_text[i] %||% NA_character_
     if (identical(res$success[i], FALSE)) return(NA_character_)
-    if (identical(it$type, "open")) return(trimws(as.character(raw)))
+    if (identical(it$type, "open")) {
+      answer <- trimws(raw)
+      if (!nzchar(trimws(answer, whitespace = "[\\h\\v]"))) return(NA_character_)
+      return(answer)
+    }
     .match_option(raw, it$options)
   }, character(1))
   res$score <- vapply(seq_len(nrow(res)), function(i) {
@@ -233,27 +382,23 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
     as.numeric(match(res$response[i], it$options))
   }, numeric(1))
 
-  # A reply that is empty because the budget ran out is not a refusal to
-  # answer: reasoning models can spend an entire small max_tokens on hidden
-  # reasoning and emit no visible text. Recorded as a parse failure it would
-  # read as measurement, so name the cause once per administration.
+  # A model can spend the full output budget on reasoning before it emits
+  # any answer.
   starved <- !nzchar(trimws(res$response_text %||% "")) &
     (res$finish_reason %in% "length")
   starved[is.na(starved)] <- FALSE
   if (any(starved)) {
     cli::cli_warn(paste(
       "{sum(starved)} of {nrow(res)} repl{?y/ies} came back empty with",
-      "finish_reason 'length': the output budget ran out before any visible",
-      "text. Raise `max_tokens` and re-administer. These rows currently",
-      "count as parse failures."))
+      "finish_reason 'length'. The output budget ran out before any visible",
+      "text. Raise `max_tokens` and run the instrument again."))
   }
 
-  keep <- c("persona_id", "item_id", "type", "item_position",
+  keep <- c(intersect("run", names(res)), "persona_id", "item_id", "type", "item_position",
             "option_order", intersect("profiles", names(res)),
             "response_text", "response_id", "success", "error_message",
             "finish_reason", "model", "provider",
-            intersect(c("model_version", "request_hash", "created_at"),
-                      names(res)),
+            intersect(c("model_version", "created_at"), names(res)),
             "response", "score")
   out <- res[, keep]
   out <- tibble::as_tibble(out)
@@ -264,7 +409,7 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
   usage <- NULL
   if (length(usage_cols)) {
     keep <- intersect(
-      c("persona_id", "item_id", "response_text", "response_id", "success",
+      c("run", "persona_id", "item_id", "response_text", "response_id", "success",
         "error_message", "finish_reason", "model", "provider", usage_cols),
       names(res))
     u <- res[, keep, drop = FALSE]
@@ -273,22 +418,19 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
 
   structure(
     list(data = out, panel = panel, instrument = instrument,
-         benchmark = NULL, usage = usage),
+         benchmark = NULL, usage = usage, requests = requests, meta = meta),
     class = "panel_responses")
 }
 
-# Report the call count and, optionally, gate a large run. Returns invisibly.
 .panel_preflight <- function(n_calls, max_calls, confirm, price_table = NULL,
                              tokens_per_call = NULL, model = NULL) {
   msg <- sprintf("%d call(s)", n_calls)
   priced <- !is.null(price_table) && !is.null(tokens_per_call)
   if (priced) {
-    # caller-supplied arithmetic only; the package invents no prices.
     msg <- paste0(msg,
                   .panel_cost_estimate(n_calls, price_table, tokens_per_call,
                                        model))
   }
-  # Announce non-trivial runs, and any run whose caller asked for the cost.
   if (n_calls >= 100L || priced) cli::cli_inform("Administering: {msg}.")
   if (n_calls > max_calls && !isTRUE(confirm)) {
     abort(sprintf(paste0(
@@ -298,12 +440,6 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
   invisible(n_calls)
 }
 
-# Cost arithmetic for the preflight, entirely from caller-supplied numbers.
-# `price_table` follows the LLMR::llm_usage() format (columns model, input,
-# output; prices per million tokens); `tokens_per_call` is either one number
-# (total tokens per call, priced as a range from all-input to all-output) or two
-# numbers c(input, output) per call (priced exactly). Returns a string to append
-# to the preflight message, or "" when the model has no row in the table.
 .panel_cost_estimate <- function(n_calls, price_table, tokens_per_call, model) {
   if (!is.data.frame(price_table) ||
       !all(c("model", "input", "output") %in% names(price_table))) {
@@ -316,7 +452,10 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
                 "per call) or two, c(input, output)."))
   }
   idx <- if (!is.null(model)) match(model, price_table$model) else NA_integer_
-  if (is.na(idx) && nrow(price_table) == 1L) idx <- 1L
+  if (is.na(idx) && nrow(price_table) == 1L) {
+    cli::cli_inform("Using the only row in `price_table` ({price_table$model[1]}) for model {model}.")
+    idx <- 1L
+  }
   if (is.na(idx)) {
     cli::cli_warn(paste(
       "Model {.val {model}} has no row in `price_table`;",
@@ -334,8 +473,7 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
     sprintf(" (~%s tokens/call; est. cost %.4g by your price_table)",
             format(sum(tk)), cost)
   } else {
-    # one total-token figure: the input/output split is unknown, so report the
-    # range from all-input to all-output pricing.
+    # With only a token total, the two rates bound the possible cost.
     total <- n_calls * tokens_per_call / 1e6
     lo <- total * min(p_in, p_out)
     hi <- total * max(p_in, p_out)
@@ -346,6 +484,7 @@ panel_administer <- function(panel, instrument, config, max_calls = 5000L,
 
 #' @export
 print.panel_responses <- function(x, ...) {
+  if (!is.null(x$meta$demo_notice)) cat(x$meta$demo_notice, "\n")
   data <- x$data
   benchmark <- x$benchmark
   execution_failures <- sum(data$success %in% FALSE)
@@ -363,9 +502,9 @@ print.panel_responses <- function(x, ...) {
       "\n")
   } else if (benchmark$items_covered < benchmark$items_total) {
     cat(cli::format_inline(paste0(
-      "  {.strong PARTIALLY BENCHMARKED} (", benchmark$items_covered, "/",
-      benchmark$items_total, "): vs '", benchmark$benchmark_name,
-      "', mean abs. deviation ", sprintf("%.3f", benchmark$mean_abs_dev),
+      "  {.strong PARTIALLY BENCHMARKED} ({benchmark$items_covered}/",
+      "{benchmark$items_total}): vs '{benchmark$benchmark_name}",
+      "', mean abs. deviation {sprintf('%.3f', benchmark$mean_abs_dev)}",
       " on covered items.")), "\n")
   } else {
     cat(sprintf("  BENCHMARKED against '%s' (%d/%d items): mean abs. deviation %.3f (max %.3f)\n",
@@ -383,12 +522,11 @@ as_tibble.panel_responses <- function(x, ...) {
 
 #' Usage diagnostics for an administered panel
 #'
-#' Summarizes token and outcome diagnostics recorded by [panel_administer()] or
-#' [panel_batch_fetch()]. The diagnostics are stored in the `usage`
-#' field of a `panel_responses` object and summarized by [LLMR::llm_usage()].
-#' Model and provider remain in the returned frame. A supplied `price_table`
-#' adds a cost column. The package contains no price table. When the runner
-#' records per-call `duration`, its sum is returned as `duration_s`.
+#' [LLMR::llm_usage()] summarizes the `usage` field from [panel_administer()]
+#' or [panel_batch_fetch()]. The result includes the requested model and
+#' provider. A price table adds `cost_estimate`. When the runner supplies
+#' `duration`, `duration_s` gives the sum of recorded call times.
+#' Demo replies have no billable usage and give an empty table.
 #'
 #' @param responses A [panel_administer()] result.
 #' @param price_table Optional price table passed to [LLMR::llm_usage()].
@@ -400,7 +538,7 @@ as_tibble.panel_responses <- function(x, ...) {
 #' instrument <- panel_instrument(
 #'   item_choice("pick", "Choose one.", c("A", "B")),
 #'   randomize = character(0))
-#' config <- LLMR::llm_config("groq", "example-model")
+#' config <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' runner <- function(experiments, ...) {
 #'   experiments$response_text <- "A"
 #'   experiments$sent_tokens <- 4L
@@ -415,15 +553,10 @@ as_tibble.panel_responses <- function(x, ...) {
 panel_usage <- function(responses, price_table = NULL) {
   stopifnot(inherits(responses, "panel_responses"))
   u <- responses$usage
-  if (is.null(u) || !nrow(u)) {
-    out <- tibble::tibble(
-      model = character(), provider = character(), n = integer(),
-      n_ok = integer(), n_failed = integer(), ok_rate = numeric(),
-      n_truncated = integer(), n_filtered = integer(), sent_tokens = integer(),
-      rec_tokens = integer(), total_tokens = integer(),
-      reasoning_tokens = integer(), cached_tokens = integer(),
-      n_unknown_tokens = integer(), duration_s = numeric(),
-      rowpack_calls = integer(), rows_per_rowpack = numeric())
+  if (identical(responses$meta$mode, "demo") || is.null(u) || !nrow(u)) {
+    empty <- tibble::tibble(success = logical(), finish_reason = character())
+    out <- tibble::add_column(LLMR::llm_usage(empty)[0, ],
+                              model = character(), provider = character(), .before = 1)
     if (!is.null(price_table)) out$cost_estimate <- numeric()
     return(out)
   }

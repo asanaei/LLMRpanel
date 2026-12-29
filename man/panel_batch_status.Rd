@@ -7,17 +7,16 @@
 panel_batch_status(job)
 }
 \arguments{
-\item{job}{A \code{\link[=panel_batch_submit]{panel_batch_submit()}} handle (or a \code{state_path} to one).}
+\item{job}{A \code{\link[=panel_batch_submit]{panel_batch_submit()}} job or its saved \code{state_path}.}
 }
 \value{
-The LLMR batch status (a one-row tibble).
+A one-row tibble from \code{\link[LLMR:llm_batch_status]{LLMR::llm_batch_status()}}.
 }
 \description{
 Check the status of a panel batch job
 }
 \examples{
-# A job saved by panel_batch_submit(state_path = ) is read back by path,
-# so its progress can be checked from a later session.
+# Pass the saved path to check progress in another session.
 state <- file.path(tempdir(), "panel_job.rds")
 \donttest{
 if (file.exists(state)) {

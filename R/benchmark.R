@@ -1,45 +1,40 @@
-# benchmark.R --------------------------------------------------------------------
-# Benchmark comparisons, response diagnostics, and conjoint estimation.
-
 #' Compare panel responses with a human benchmark
 #'
 #' Compares closed-item response shares with human benchmark shares.
-#' The comparison uses responses that parsed and were not reported as
-#' execution failures. It does not alter responses or adjust their shares.
-#'
-#' Without a benchmark, response shares describe the configured model
-#' under the supplied personas.
+#' The comparison uses matched responses and excludes requests with
+#' `success = FALSE`.
 #'
 #' @param responses A [panel_administer()] result.
-#' @param benchmark A data frame with `item_id`, `response`, and `share`
-#'   columns. Shares must be numeric probabilities in `[0, 1]` without
-#'   missing values. The function raises an error when an item's share
-#'   total differs from 1 by more than 0.01. Each item-response pair must
-#'   occur once, and covered response labels must be offered options. An
-#'   offered option that the benchmark omits for a covered item is taken as
-#'   a known human share of zero, not as a missing value.
-#' @param benchmark_name Name used to identify the benchmark in reports.
+#' @param benchmark A data frame with one row per `item_id` and `response`
+#'   pair. Use the exact option labels. Each `share` must be a number
+#'   between 0 and 1. Shares must sum to 1 within 0.01 for each item.
+#'   The function assigns zero to omitted options on covered items.
+#' @param benchmark_name Label for the benchmark in reports.
 #' @return `responses` with its `benchmark` field populated.
 #'
 #'   - `table` contains the panel share, human share, and their difference
-#'     for each covered item-response pair.
-#'   - `nonresponse` contains execution-failure and nonresponse rates
-#'     by item.
+#'     for every offered option of each covered item. `deviation` equals
+#'     `share_silicon` minus `share_human`. The mean absolute deviation
+#'     includes options with zero shares in both groups.
+#'   - `nonresponse` contains rates of failed requests and nonresponse
+#'     for each closed item. The nonresponse rate excludes failed requests
+#'     and is `NA` if all requests failed.
 #'   - `items_covered` and `items_total` record closed-item coverage.
 #'   - `mean_abs_dev` and `max_dev` summarize absolute deviations.
 #'   - `benchmark_name` and `ts` identify the comparison and its time.
 #' @details
-#' The function refuses conjoint responses because profile assignments
-#' differ across personas. It also refuses a covered item when every
-#' execution failed. If executions occurred but no response parsed for
-#' an item, its panel shares and deviations are `NA`.
+#' The function rejects conjoint responses because profile assignments
+#' differ across personas. It also rejects a covered item when every
+#' request has `success = FALSE`. A covered item with no matched answers
+#' has `NA` for its panel shares and deviations. Both overall summaries
+#' are then `NA` too.
 #' @examples
 #' panel <- panel_from_margins(list(group = c(A = 1)), n = 4)
 #' instrument <- panel_instrument(
 #'   item_choice("fund", "Choose an investment.", c("transit", "roads")),
 #'   randomize = character(0)
 #' )
-#' cfg <- LLMR::llm_config("groq", "example-model")
+#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' runner <- function(experiments, ...) {
 #'   experiments$response_text <- "transit"
 #'   experiments
@@ -73,10 +68,8 @@ panel_benchmark <- function(responses, benchmark, benchmark_name = "benchmark") 
   off <- sums$item_id[abs(sums$share - 1) > 0.01]
   if (length(off)) {
     abort(paste0(
-      "Benchmark shares must sum to 1 within each item; item(s) ",
-      paste(sprintf("'%s'", off), collapse = ", "),
-      " do not. A reference that is not a distribution cannot anchor a",
-      " comparison."))
+      "Benchmark shares must sum to 1 within 0.01 for each item. Check ",
+      paste(sprintf("'%s'", off), collapse = ", "), "."))
   }
 
   closed_all <- data[data$type != "open", ]
@@ -103,15 +96,13 @@ panel_benchmark <- function(responses, benchmark, benchmark_name = "benchmark") 
       ": every execution failed."))
   }
 
-  # Benchmark response labels that are not among an item's offered options can
-  # never match a silicon response (matching is by exact string), so their
-  # silicon share is 0 by construction. That is a labeling problem, not a
-  # finding; say so instead of letting a case difference or a typo masquerade
-  # as total divergence.
+  # Use the offered options as the denominator even when neither group
+  # chose an option and the benchmark omitted its zero share.
+  bench_cov <- as.data.frame(benchmark[benchmark$item_id %in% items_covered, need])
   instrument <- responses$instrument
   if (!is.null(instrument) && is.list(instrument$items)) {
     for (id in items_covered) {
-      it <- Find(function(x) identical(x$id, id), instrument$items)
+      it <- Find(function(x) x$id == id, instrument$items)
       if (is.null(it) || is.null(it$options)) next
       lev <- unique(as.character(benchmark$response[benchmark$item_id == id]))
       bad <- setdiff(lev, it$options)
@@ -120,8 +111,11 @@ panel_benchmark <- function(responses, benchmark, benchmark_name = "benchmark") 
           "Benchmark response(s) ", paste(sprintf("'%s'", bad), collapse = ", "),
           " for item '", id, "' are not among its offered options (",
           paste(sprintf("'%s'", it$options), collapse = ", "),
-          "); a label that can never match would masquerade as total",
-          " divergence. Recode the benchmark to the offered labels."))
+          "). Use the offered labels in the benchmark."))
+      }
+      omitted <- setdiff(it$options, lev)
+      if (length(omitted)) {
+        bench_cov <- rbind(bench_cov, data.frame(item_id = id, response = omitted, share = 0))
       }
     }
   }
@@ -149,24 +143,18 @@ panel_benchmark <- function(responses, benchmark, benchmark_name = "benchmark") 
     sil <- merge(sil, totals, by = "item_id")
     sil$share_silicon <- sil$n / sil$n_total
   } else {
-    # Every covered closed item was all parse failures: there are no valid
-    # silicon responses to tabulate. Keep the benchmark artifact rather than
-    # erroring -- the benchmark merge below fills share_silicon = 0 and the
-    # nonresponse table records the full nonresponse.
     sil <- data.frame(item_id = character(0), response = character(0),
                       n = integer(0), n_total = integer(0),
                       share_silicon = numeric(0), stringsAsFactors = FALSE)
   }
 
-  bench_cov <- benchmark[benchmark$item_id %in% items_covered, need]
   cmp <- merge(sil[, c("item_id", "response", "share_silicon")],
                stats::setNames(bench_cov,
                                c("item_id", "response", "share_human")),
                by = c("item_id", "response"), all = TRUE)
   cmp$share_silicon[is.na(cmp$share_silicon)] <- 0
   cmp$share_human[is.na(cmp$share_human)] <- 0
-  # An item with no valid responses at all has an undefined silicon
-  # distribution; zero shares would claim certainty that nothing was chosen.
+  # Panel shares are undefined when an item has no valid answers.
   valid_items <- unique(closed$item_id)
   undefined <- !(cmp$item_id %in% valid_items)
   cmp$share_silicon[undefined] <- NA_real_
@@ -186,15 +174,15 @@ panel_benchmark <- function(responses, benchmark, benchmark_name = "benchmark") 
 
 #' Plot a benchmark comparison
 #'
-#' Plots the comparison recorded by [panel_benchmark()]. Each covered response
-#' level has one point for the panel share and one for the benchmark share,
-#' joined by a segment. Response levels follow the instrument's option order,
-#' and items appear in separate panels. The method requires a benchmark
-#' record.
+#' Plots the comparison recorded by [panel_benchmark()]. The plot shows
+#' the benchmark share for each covered option. It adds a panel point and
+#' a line between the two shares when the panel share is available.
+#' Response levels follow the instrument's option order, and items appear
+#' in separate panels.
 #'
-#' @param x A [panel_administer()] result that [panel_benchmark()] has been run
-#'   on (the comparison is stored in `x$benchmark`).
-#' @param ... Ignored; reserved for generic dispatch.
+#' @param x A [panel_administer()] result with a comparison from
+#'   [panel_benchmark()], stored in `x$benchmark`.
+#' @param ... The method ignores extra arguments.
 #' @return A ggplot object.
 #' @examples
 #' if (requireNamespace("ggplot2", quietly = TRUE)) {
@@ -259,7 +247,7 @@ plot.panel_responses <- function(x, ...) {
     rs <- unique(as.character(tab$response[as.character(tab$item_id) == id]))
     canonical <- character(0)
     if (!is.null(instrument) && is.list(instrument$items)) {
-      item <- Find(function(candidate) identical(candidate$id, id),
+      item <- Find(function(candidate) candidate$id == id,
                    instrument$items)
       if (!is.null(item)) canonical <- item$options
     }
@@ -306,6 +294,7 @@ plot.panel_responses <- function(x, ...) {
         item_id = function(value) wrap_text(value, width = 36))) +
     ggplot2::labs(
       x = "share of valid responses", y = NULL, colour = NULL,
+      caption = x$meta$demo_notice,
       title = "Benchmark: silicon and human response shares",
       subtitle = paste(
         benchmark_line,
@@ -327,28 +316,33 @@ plot.panel_responses <- function(x, ...) {
       plot.margin = ggplot2::margin(10, 14, 10, 10))
 }
 
-#' Summarize execution failures, parse failures, and first-option sensitivity
+#' Summarize failed requests, parse failures, and first-option sensitivity
 #'
-#' Counts execution and parse failures by item. For closed items administered
-#' with randomized option order, it also applies a chi-squared test to the
-#' chosen response and the option shown first. The test does not use the full
-#' option permutation.
+#' The function counts failed requests for each item. For closed items, it
+#' also counts replies that could not be matched to an option, excluding
+#' failed requests. It uses a chi-squared test to check whether the chosen
+#' response is associated with the option shown first.
 #'
 #' @param responses A [panel_administer()] result.
-#' @return A tibble: `item_id`, `n`, `parse_failures`, `execution_failures`,
-#'   `order_effect_p`, and `order_test_note`. `order_effect_p` is the
-#'   first-option chi-squared p-value. When it is `NA`, `order_test_note` says
-#'   why: the item is open, its option order did not vary, fewer than four
-#'   responses parsed, every parsed response is the same, one option was shown
-#'   first in every parsed response, the expected cell counts are below five,
-#'   or the test itself failed, in which case a warning is also issued.
-#'   `order_test_note` is `NA` when a p-value is reported.
+#' @return A tibble with one row per item. `n` counts requests for
+#'   `item_id`. The table gives `execution_failures` and `parse_failures`
+#'   separately. [run_panel_studio()] adds a `run` column when it repeats
+#'   an administration. With that column, the function returns one row
+#'   per item per run and tests each run separately.
+#'
+#'   `order_effect_p` gives the chi-squared p-value. `order_test_note`
+#'   is `NA` when the test returns a p-value and explains any missing
+#'   p-value. The test needs a closed item with varying option order
+#'   and at least four parsed answers. Both the answers and the first
+#'   option must vary among those replies. Every expected cell count
+#'   must reach five. An ambiguous first option or a failed test also
+#'   triggers a warning.
 #' @examples
 #' panel <- panel_from_margins(list(group = c(A = 1)), n = 4)
 #' instrument <- panel_instrument(
 #'   item_choice("pick", "Choose one.", c("A", "B")),
 #'   randomize = character(0))
-#' config <- LLMR::llm_config("groq", "example-model")
+#' config <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
 #' runner <- function(experiments, ...) {
 #'   experiments$response_text <- "A"
 #'   experiments$success <- TRUE
@@ -360,7 +354,11 @@ plot.panel_responses <- function(x, ...) {
 panel_bias_audit <- function(responses) {
   stopifnot(inherits(responses, "panel_responses"))
   data <- responses$data
-  items <- split(data, data$item_id)
+  items <- if ("run" %in% names(data)) {
+    split(data, list(data$item_id, data$run), drop = TRUE)
+  } else {
+    split(data, data$item_id)
+  }
   out <- lapply(items, function(ri) {
     closed <- ri$type[1] != "open"
     failed <- ri$success %in% FALSE
@@ -369,13 +367,45 @@ panel_bias_audit <- function(responses) {
     order_note <- NA_character_
     if (!closed) {
       order_note <- "open item; no options to order"
-    } else if (length(unique(stats::na.omit(ri$option_order))) < 2L) {
-      order_note <- "option order did not vary"
     } else {
-      first_seen <- vapply(strsplit(ri$option_order, "|", fixed = TRUE),
-                           `[[`, "", 1L)
+      item <- Find(function(it) it$id == ri$item_id[1], responses$instrument$items)
+      labels <- item$options
+      if (any(grepl("|", labels, fixed = TRUE))) {
+        # A saved order joined with bars can have several matching
+        # prefixes. Check which ones leave a permutation of the other labels.
+        fits <- function(text, remaining) {
+          if (length(remaining) == 1L) return(text == remaining)
+          for (j in which(startsWith(text, paste0(remaining, "|")))) {
+            rest <- substring(text, nchar(remaining[j]) + 2L)
+            if (fits(rest, remaining[-j])) return(TRUE)
+          }
+          FALSE
+        }
+        first_seen <- vapply(ri$option_order, function(order) {
+          if (is.na(order)) return(NA_character_)
+          if (!grepl("|", order, fixed = TRUE)) {
+            return(labels[as.integer(sub(",.*", "", order))])
+          }
+          first <- which(startsWith(order, paste0(labels, "|")))
+          if (length(first) > 1L) {
+            first <- Filter(function(j) {
+              rest <- substring(order, nchar(labels[j]) + 2L)
+              fits(rest, labels[-j])
+            }, first)
+          }
+          if (length(first) == 1L) labels[first] else NA_character_
+        }, character(1), USE.NAMES = FALSE)
+      } else {
+        first_seen <- vapply(strsplit(ri$option_order, "|", fixed = TRUE),
+                             `[[`, "", 1L)
+      }
       ok <- !is.na(ri$response)
-      if (sum(ok) < 4L) {
+      if (anyNA(first_seen[ok])) {
+        order_note <- "the recorded order does not identify the first option"
+        rlang::warn(sprintf("Cannot test item '%s' because %s.", ri$item_id[1], order_note))
+      } else if (length(unique(stats::na.omit(ri$option_order))) < 2L) {
+        order_note <- "option order did not vary"
+      } else if (sum(ok) < 4L) {
         order_note <- sprintf(
           "%d parsed response(s); the test needs at least 4", sum(ok))
       } else if (length(unique(ri$response[ok])) < 2L) {
@@ -401,7 +431,7 @@ panel_bias_audit <- function(responses) {
         }
       }
     }
-    tibble::tibble(item_id = ri$item_id[1], n = nrow(ri),
+    tibble::tibble(run = ri[["run"]][1], item_id = ri$item_id[1], n = nrow(ri),
                    parse_failures = pf, execution_failures = sum(failed),
                    order_effect_p = p,
                    order_test_note = order_note)
@@ -436,69 +466,7 @@ diagnostics.panel_responses <- function(x, ...) {
   out
 }
 
-#' AMCEs from a conjoint administration
-#'
-#' Average marginal component effects from a [conjoint_instrument()]
-#' administration: one OLS regression of profile choice on
-#' treatment-coded dummies for all attributes simultaneously, with CR1
-#' cluster-robust standard errors clustered by persona and 95% intervals
-#' on the t distribution with G - 1 degrees of freedom (G personas).
-#' Under uniform, independent profile randomization this is the standard
-#' AMCE estimator. The regression uses the respondent-level profiles recorded
-#' during administration, not the profiles in the initial design table.
-#'
-#' Each attribute's effects are relative to its reference level: the first
-#' level, in the design's order, that appears in the estimation data. That is
-#' the first declared level unless every profile showing it was lost, for
-#' example because the executions that drew it failed or their replies did not
-#' parse. A warning names the attribute and the level that took its place when
-#' this happens, and also names any other declared level that is absent and so
-#' has no row in the table.
-#'
-#' @param responses A [panel_administer()] result whose instrument came from
-#'   [conjoint_instrument()].
-#' @return A `conjoint_amce` tibble: `attribute`, `level`, `estimate`, `std_error`,
-#'   `ci_lo`, `ci_hi`. Reference levels appear with estimate 0 and
-#'   `std_error = NA`, so the table feeds the familiar conjoint plot directly.
-#'   The ordinary columns `n_profiles`, `n_respondents`, `n_dropped_na`, and
-#'   `n_execution_failures` record the profile rows used, the respondents
-#'   administered (including those whose responses failed), missing task
-#'   responses dropped, and failed executions. The attribute `reference` is a
-#'   character vector naming each attribute's reference level, and
-#'   `n_clusters` is the number of personas with at least one estimated
-#'   response, the clusters behind the standard errors.
-#' @examples
-#' set.seed(110)
-#' panel <- panel_from_margins(list(group = c(A = .5, B = .5)), n = 6)
-#' design <- conjoint_design(
-#'   list(color = c("blue", "red"), cost = c("low", "high")),
-#'   n_tasks = 6)
-#' instrument <- conjoint_instrument(design)
-#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
-#'
-#' # A synthetic respondent who always takes the red profile: the AMCE for red
-#' # is recovered, and cost is flat.
-#' prefers_red <- function(experiments, ...) {
-#'   shown <- vapply(experiments$messages, `[[`, "", "user")
-#'   first <- sub("Profile 2.*", "", shown)
-#'   experiments$response_text <- ifelse(grepl("red", first),
-#'                                       "Profile 1", "Profile 2")
-#'   experiments
-#' }
-#' r <- panel_administer(panel, instrument, cfg, .runner = prefers_red)
-#' conjoint_amce(r)
-#'
-#' \donttest{
-#' if (nzchar(Sys.getenv("GROQ_API_KEY"))) {
-#'   conjoint_amce(panel_administer(panel, instrument, cfg))
-#' }
-#' }
-#' @references Hainmueller, Jens, Daniel J. Hopkins, and Teppei Yamamoto
-#'   (2014). "Causal Inference in Conjoint Analysis: Understanding
-#'   Multidimensional Choices via Stated Preference Experiments."
-#'   \emph{Political Analysis} 22(1), 1-30.
-#' @export
-conjoint_amce <- function(responses) {
+.conjoint_responses <- function(responses) {
   stopifnot(inherits(responses, "panel_responses"))
   data <- responses$data
   instrument <- responses$instrument
@@ -524,14 +492,84 @@ conjoint_amce <- function(responses) {
   failed <- r_all$success %in% FALSE
   n_execution_failures <- sum(failed)
   if (all(failed)) abort("conjoint_amce() cannot run: every execution failed.")
+  r <- r_all[!failed & !is.na(r_all$response), , drop = FALSE]
+  if (!nrow(r)) abort("No non-missing conjoint responses to estimate AMCEs.")
+  if (length(unique(r$persona_id)) < 2L) {
+    abort("conjoint_amce() needs at least two personas for clustered standard errors.")
+  }
+  list(all = r_all, usable = r, attributes = attrs[attr_names],
+       failures = n_execution_failures)
+}
+
+#' AMCEs from a conjoint administration
+#'
+#' The function estimates average marginal component effects from the
+#' profiles recorded during administration. It fits one linear regression
+#' of profile choice on indicators for the observed attribute levels.
+#' It clusters standard errors by persona and applies the CR1 correction.
+#' The 95 percent intervals use a t distribution with one fewer degree
+#' of freedom than the number of personas with usable responses.
+#'
+#' Each attribute's reference is its first level in design order among
+#' usable profiles. A level can be absent because no one drew it or because
+#' all tasks showing it failed or lacked a matching reply. A warning names
+#' absent levels and any replacement reference.
+#'
+#' @param responses A [panel_administer()] result whose instrument came from
+#'   [conjoint_instrument()].
+#' @return A `conjoint_amce` tibble with `attribute`, `level`, `estimate`,
+#'   `std_error`, `ci_lo`, `ci_hi`. Reference levels appear with estimate 0 and
+#'   `std_error = NA`. Their interval limits are also `NA`.
+#'   `n_profiles` counts profile rows in the regression. `n_respondents`
+#'   counts personas with a recorded task row, including failed requests.
+#'   `n_dropped_na` counts tasks with no matched choice, excluding failed
+#'   requests. `n_execution_failures` counts failed requests.
+#'   The `reference` attribute names each attribute's reference level.
+#'   The `n_clusters` attribute counts personas with at least one matched
+#'   choice used in the regression.
+#' @examples
+#' set.seed(110)
+#' panel <- panel_from_margins(list(group = c(A = .5, B = .5)), n = 6)
+#' design <- conjoint_design(
+#'   list(color = c("blue", "red"), cost = c("low", "high")),
+#'   n_tasks = 6)
+#' instrument <- conjoint_instrument(design)
+#' cfg <- LLMR::llm_config("groq", "openai/gpt-oss-20b")
+#'
+#' # Pick Profile 1 if it is red and Profile 2 otherwise.
+#' prefers_red <- function(experiments, ...) {
+#'   shown <- vapply(experiments$messages, `[[`, "", "user")
+#'   first <- sub("Profile 2.*", "", shown)
+#'   experiments$response_text <- ifelse(grepl("red", first),
+#'                                       "Profile 1", "Profile 2")
+#'   experiments
+#' }
+#' r <- panel_administer(panel, instrument, cfg, .runner = prefers_red)
+#' conjoint_amce(r)
+#'
+#' \donttest{
+#' if (nzchar(Sys.getenv("GROQ_API_KEY"))) {
+#'   conjoint_amce(panel_administer(panel, instrument, cfg))
+#' }
+#' }
+#' @references Hainmueller, Jens, Daniel J. Hopkins, and Teppei Yamamoto
+#'   (2014). "Causal Inference in Conjoint Analysis: Understanding
+#'   Multidimensional Choices via Stated Preference Experiments."
+#'   \emph{Political Analysis} 22(1), 1-30.
+#' @export
+conjoint_amce <- function(responses) {
+  tasks <- .conjoint_responses(responses)
+  r <- tasks$usable
+  r_all <- tasks$all
+  attrs <- tasks$attributes
+  attr_names <- names(attrs)
+  n_execution_failures <- tasks$failures
+  n_dropped_na <- nrow(r_all) - nrow(r) - n_execution_failures
   if (n_execution_failures) {
     cli::cli_warn(paste(
       "The conjoint administration has {n_execution_failures} execution",
       "failure(s); the estimate uses successful executions only."))
   }
-  n_dropped_na <- sum(is.na(r_all$response) & !failed)
-  r <- r_all[!failed & !is.na(r_all$response), , drop = FALSE]
-  if (!nrow(r)) abort("No non-missing conjoint responses to estimate AMCEs.")
 
   rows <- list()
   for (i in seq_len(nrow(r))) {
@@ -547,9 +585,6 @@ conjoint_amce <- function(responses) {
 
   clusters <- unique(long$persona_id)
   G <- length(clusters)
-  if (G < 2L) {
-    abort("conjoint_amce() needs at least two personas for clustered standard errors.")
-  }
 
   level_list <- stats::setNames(lapply(attr_names, function(a) {
     lev <- as.character(attrs[[a]])
@@ -675,7 +710,14 @@ print.conjoint_amce <- function(x, ...) {
   out
 }
 
-# Internal constructor for the LLMR::report() method.
+# LLMR can trim a list instead of dropping it, and a request hook can put
+# back a setting that LLMR dropped.
+.panel_not_sent <- function(changes) {
+  last <- changes[!duplicated(changes$param, fromLast = TRUE), ]
+  whole <- last$action == "dropped" & is.na(last[["sent"]] %||% NA)
+  setdiff(last$param[whole], names(attr(changes, "settings", exact = TRUE)))
+}
+
 panel_report <- function(responses, ...) {
   stopifnot(inherits(responses, "panel_responses"))
   data <- responses$data
@@ -688,12 +730,42 @@ panel_report <- function(responses, ...) {
     microdata = "sampled from microdata rows",
     personas = "built from supplied personas",
     "built from source data")
-  distribution_fields <- names(attr(panel, "margins"))
-  distribution_text <- if (length(distribution_fields)) {
-    paste(distribution_fields, collapse = ", ")
+  fields <- responses$meta$fields
+  field_text <- if (is.null(fields) || anyNA(fields)) {
+    "not recorded"
+  } else if (!length(fields)) {
+    "none"
   } else {
-    "no recognized demographic fields"
+    paste(fields, collapse = ", ")
   }
+  served <- responses$meta$served_models %||% data[["model_version"]]
+  changes <- responses$meta$adjustments
+  model_text <- if (identical(responses$meta$mode, "demo")) {
+    "The offline demo generated these answers. It sent no requests."
+  } else if (length(served)) {
+    served[is.na(served) | !nzchar(served)] <- "unknown"
+    model <- if (all(served == "unknown")) {
+      "The run did not record which model answered."
+    } else {
+      counts <- table(served)
+      ids <- sprintf("%s (%d)", names(counts), counts)
+      requested <- responses$meta$settings$model %||% data$model[1]
+      sprintf("For requests to %s, the provider reported %s.",
+              requested, paste(ids, collapse = ", "))
+    }
+    known <- vapply(changes, is.data.frame, logical(1))
+    dropped <- unique(unlist(lapply(changes[known], .panel_not_sent)))
+    omitted <- if (length(dropped)) {
+      sprintf("Settings not sent on at least one request included %s.",
+              paste(dropped, collapse = ", "))
+    } else if (sum(known) == nrow(data)) {
+      "LLMR dropped no settings."
+    } else {
+      "The record of omitted settings is incomplete."
+    }
+    paste(model, omitted)
+  }
+  item <- if ("run" %in% names(ba)) sprintf("Run %d, %s", ba$run, ba$item_id) else ba$item_id
   lines <- c(
     if (is.null(benchmark))
       "NOT BENCHMARKED. No benchmark comparison was run; readings below describe the model under these personas, not any human population."
@@ -706,14 +778,20 @@ panel_report <- function(responses, ...) {
               benchmark$items_covered, benchmark$items_total,
               benchmark$benchmark_name, benchmark$mean_abs_dev,
               benchmark$max_dev),
-    sprintf("PANEL. %d persona(s) %s over: %s.",
-            nrow(panel), source, distribution_text),
+    sprintf("PANEL. %d persona(s) %s. Fields shown to the model: %s.",
+            nrow(panel), source, field_text),
+    model_text,
+    if (!is.null(responses$meta$mode)) {
+      sprintf("STUDIO. Run %s. Recorded %d of %d requests. Panel seed %s. Assignment seed %s.",
+              responses$meta$status, nrow(data), responses$meta$planned_calls,
+              responses$meta$panel_seed, responses$meta$seed)
+    },
     sprintf("RESPONSES. %d total; %d execution failure(s); %d parse failure(s).",
             nrow(data), sum(ba$execution_failures),
             sum(ba$parse_failures)),
-    "FIRST-OPTION SENSITIVITY (chi-squared p by item; small p = which option was listed first moved the answers):",
+    "FIRST-OPTION SENSITIVITY (chi-squared test of association between the answer and the first option shown):",
     sprintf("  %-12s n = %3d  execution failures = %2d  parse failures = %2d  order p = %s",
-            ba$item_id, ba$n, ba$execution_failures, ba$parse_failures,
+            item, ba$n, ba$execution_failures, ba$parse_failures,
             ifelse(is.na(ba$order_effect_p),
                    ifelse(is.na(ba$order_test_note), "n/a",
                           paste0("n/a (", ba$order_test_note, ")")),
